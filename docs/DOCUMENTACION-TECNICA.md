@@ -73,6 +73,8 @@ Cada día tiene un registro de lo ya tomado. Al crear, reprogramar o cancelar un
 
 En **Ajustes → Cobros** se elige qué se cobra al hacer el pedido (**el total** o una **seña** en porcentaje, redondeada a $100) y qué formas de pago se ofrecen. El resto se cobra al retirar.
 
+**Seña obligatoria al pagar al retirar:** en la misma sección se puede tildar *Exigir una seña con Mercado Pago para encargar* y elegir el porcentaje (por defecto 30%). Quien elige «Pago al retirar o recibir» paga esa seña con Mercado Pago al pedir y el resto en el retiro. Funciona como un pedido de Mercado Pago (cupo guardado mientras se paga, aviso automático, vencimiento), y en el panel figura con ese método y el saldo por cobrar. Necesita Mercado Pago activado; si deja de estar conectado, la opción de pagar al retirar se oculta para los clientes (así no entran pedidos sin seña). Los pedidos cargados a mano desde el panel no piden seña.
+
 ### Mercado Pago (automático)
 
 1. El cliente elige Mercado Pago y toca **Pagar**. El pedido queda guardado (con su cupo reservado) como *Esperando pago* y se lo lleva a Mercado Pago.
