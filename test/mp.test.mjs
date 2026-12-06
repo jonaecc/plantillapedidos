@@ -70,6 +70,47 @@ test("seña con Mercado Pago: cobra solo el porcentaje", async () => {
   assert.equal(r.body.pedido.pago.adelanto, 6000);
 });
 
+test("pagar al retirar con seña obligatoria: cobra la seña por Mercado Pago, confirma al pagar y el resto queda para el retiro", async () => {
+  const { post, get, mp, stores } = await setup({ pago: { efectivo: { enabled: true, sena: { enabled: true, percent: 30 } } } });
+  const r = await post({ metodo: "efectivo" });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.estado, "pendiente");
+  assert.match(r.body.pay.url, /mercadopago/);
+  assert.equal(mp.prefs[0].items[0].unit_price, 6000);
+  assert.match(mp.prefs[0].items[0].title, /^Seña/);
+  assert.equal(r.body.pedido.pago.adelanto, 6000);
+  assert.equal(r.body.pedido.pago.saldo, 20000);
+  assert.equal((await readLedger(stores, FUT)).productos.ptorta01, 1);
+  // Al acreditarse la seña, el pedido queda confirmado y falta cobrar el resto
+  assert.equal((await applyPayment(stores, pago(r.body.ref, { transaction_amount: 6000 }))).outcome, "confirmed");
+  const s = await get("pedido=" + encodeURIComponent(r.body.ref));
+  assert.equal(s.estado, "confirmado");
+  assert.equal(s.pago.pagado, 6000);
+  assert.equal(s.pago.saldo, 14000);
+});
+
+test("pagar al retirar con seña: si no se paga a tiempo, el pedido se libera como cualquier otro con Mercado Pago", async () => {
+  const { post, stores } = await setup({ pago: { efectivo: { enabled: true, sena: { enabled: true, percent: 30 } } } });
+  await post({ metodo: "efectivo" });
+  await releaseExpired(stores, Date.now() + 60 * MIN);
+  assert.deepEqual(await readLedger(stores, FUT), { pedidos: 0, franjas: {}, productos: {} });
+});
+
+test("pagar al retirar con seña: sin Mercado Pago conectado la opción no se ofrece ni se acepta", async () => {
+  const stores = fakeStores();
+  await seed(stores, { pago: { ...CONFIG.pago, mp: { enabled: true }, efectivo: { enabled: true, sena: { enabled: true, percent: 30 } } } });
+  const sinMp = createHandler(stores, { mp: null });
+  const cfg = await (await sinMp(new Request("http://x/api/pedidos?config"))).json();
+  assert.deepEqual(cfg.metodos, ["transferencia"]);
+  const r = await sinMp(new Request("http://x/api/pedidos", { method: "POST", body: JSON.stringify({
+    modo: "retiro", date: FUT, franja: "manana01", name: "Ana Pérez", phone: "2944123456", metodo: "efectivo",
+    items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Chocolate" }] }],
+  }) }), { ip: "1.2.3.4" });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /forma de pago/);
+  assert.deepEqual(await readLedger(stores, FUT), { pedidos: 0, franjas: {}, productos: {} });
+});
+
 test("si Mercado Pago falla al armar el cobro, el pedido se deshace y el cupo se libera", async () => {
   const { post, stores } = await setup({}, { failPref: true });
   const r = await post();

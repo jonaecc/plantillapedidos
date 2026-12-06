@@ -167,6 +167,31 @@ test("upfront: total, seña redondeada a $100 y nada en efectivo", () => {
   assert.equal(upfront(sena, "efectivo", 50000), 0);
 });
 
+test("pagar al retirar con seña: se cobra el porcentaje y la opción se oculta si Mercado Pago no está listo", () => {
+  const c = cfgOf({ pago: { ...CONFIG.pago, mp: { enabled: true }, efectivo: { enabled: true, sena: { enabled: true, percent: 30 } } } });
+  assert.equal(upfront(c, "efectivo", 12345), 3700);
+  assert.equal(upfront(c, "efectivo", 100), 100);
+  assert.equal(upfront(c, "efectivo", 0), 0);
+  assert.deepEqual(metodosActivos(c, true), ["mercadopago", "transferencia", "efectivo"]);
+  assert.deepEqual(metodosActivos(c, false), ["transferencia"]);
+  assert.match(val(base({ metodo: "efectivo" }), { cfg: c, mpReady: false }).error, /forma de pago/);
+  assert.equal(val(base({ metodo: "efectivo" }), { cfg: c, mpReady: true }).error, undefined);
+  // Sin la seña activada, pagar al retirar sigue sin cobrar nada al pedir
+  assert.equal(upfront(cfgOf(), "efectivo", 50000), 0);
+});
+
+test("normalizeConfig: la seña de pagar al retirar exige Mercado Pago activado", () => {
+  const raw = (mp) => ({ ...structuredClone(CONFIG), pago: { ...CONFIG.pago, mp: { enabled: mp }, efectivo: { enabled: true, sena: { enabled: true, percent: 30 } } } });
+  const sinMp = normalizeConfig(raw(false), { strict: true, now: NOW });
+  assert.match(sinMp.errors.join(), /Mercado Pago/);
+  assert.equal(sinMp.config.pago.efectivo.sena.enabled, false);
+  const conMp = normalizeConfig(raw(true), { strict: true, now: NOW });
+  assert.deepEqual(conMp.errors, []);
+  assert.deepEqual(conMp.config.pago.efectivo.sena, { enabled: true, percent: 30 });
+  // Una configuración guardada antes de existir la seña queda con la seña apagada
+  assert.deepEqual(cfgOf().pago.efectivo.sena, { enabled: false, percent: 30 });
+});
+
 // ---------- Cupos ----------
 test("cupos: por día, por franja y por producto; sumar y restar del libro", () => {
   const c = cfgOf({ cupoDia: 2, franjas: [{ id: "manana01", desde: "10:00", hasta: "13:00", cupo: 1 }, { id: "tarde001", desde: "17:00", hasta: "20:00" }] });
