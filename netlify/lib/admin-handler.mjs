@@ -1,6 +1,6 @@
 // API del panel: /api/admin/*  (solo con sesión iniciada, salvo login).
 import {
-  STATUSES, addDays, dayClosed, dowOf, isDateKey, normalizeConfig, normalizeProduct, todayAR, validateOrder, ID_RE,
+  STATUSES, addDays, dayClosed, dowOf, isDateKey, normalizeConfig, normalizeProduct, text, todayAR, validateOrder, ID_RE,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "./http.mjs";
 import {
@@ -225,6 +225,17 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       const date = String(b.date || "");
       if (!isDateKey(date) || date < hoy) return json({ error: "Fecha inválida." }, 400);
       p.agotado = b.agotado === false ? p.agotado.filter((d) => d !== date) : [...new Set([...p.agotado, date])];
+      return json({ ok: true, productos: await saveProducts(stores, products, now) });
+    }
+    if (route === "categoria-renombrar" && m === "POST") {
+      // Cambia el nombre de una categoría en todos sus productos (si el nombre nuevo ya existe, se unen)
+      const { body: b, error: bad } = await body(500);
+      if (bad) return bad;
+      const de = String(b?.de ?? "");
+      const a = text(b?.a, 30);
+      if (!a) return json({ error: "Escribí un nombre para la categoría." }, 400);
+      if (!products.some((p) => p.cat === de)) return json({ error: "Esa categoría ya no existe." }, 404);
+      for (const p of products) if (p.cat === de) p.cat = a;
       return json({ ok: true, productos: await saveProducts(stores, products, now) });
     }
     if (route === "productos-orden" && m === "POST") {

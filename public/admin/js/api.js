@@ -33,6 +33,7 @@ export const api = {
   producto: (p) => call("POST", "producto", p),
   borrarProducto: (id) => call("POST", "producto-borrar", { id }),
   agotado: (id, date, agotado) => call("POST", "producto-agotado", { id, date, agotado }),
+  renombrarCategoria: (de, a) => call("POST", "categoria-renombrar", { de, a }),
   ordenar: (ids) => call("POST", "productos-orden", { ids }),
   subirFoto: (blob) => call("POST", "foto", blob, { raw: true, type: blob.type || "image/jpeg" }),
   clientes: () => call("GET", "clientes"),

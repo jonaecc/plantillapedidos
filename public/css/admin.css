@@ -230,6 +230,10 @@ body.login{display:grid;place-items:center;min-height:100dvh;padding:16px}
 .choice{display:grid;grid-template-columns:1fr 7rem auto;gap:6px;align-items:center}
 .choice input,.grupo-head input{margin:0}
 .cat-h{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mu);margin:16px 0 8px}
+.cat-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 8px}
+.cat-row .cat-h{margin:0}
+.cat-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:-4px 0 12px}
+.cat-chips small{flex-basis:100%;color:var(--mu)}
 .mini{font-size:13px;color:var(--mu)}
 
 /* ======================= Ajustes ======================= */

@@ -194,6 +194,24 @@ test("productos: crear, editar, agotar por un día, ordenar y borrar", async () 
   assert.equal((await as("POST", "producto-borrar", { body: { id } })).status, 404);
 });
 
+test("categorías: renombrar cambia todos sus productos, se pueden unir y valida el nombre", async () => {
+  const { as } = await setup();
+  const cats = async () => [...new Set((await as("GET", "productos")).body.productos.map((p) => p.cat))];
+  const antes = await cats();
+  const de = antes[0];
+  const cuantos = (await as("GET", "productos")).body.productos.filter((p) => p.cat === de).length;
+  let r = await as("POST", "categoria-renombrar", { body: { de, a: "  Tortas   artesanales " } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.productos.filter((p) => p.cat === "Tortas artesanales").length, cuantos);
+  assert.ok(!(await cats()).includes(de));
+  assert.equal((await as("POST", "categoria-renombrar", { body: { de: "Tortas artesanales", a: "   " } })).status, 400);
+  assert.equal((await as("POST", "categoria-renombrar", { body: { de: "No existe", a: "Otra" } })).status, 404);
+  if (antes.length > 1) {
+    r = await as("POST", "categoria-renombrar", { body: { de: antes[1], a: "Tortas artesanales" } });
+    assert.equal((await cats()).length, antes.length - 1);
+  }
+});
+
 test("fotos: solo imágenes reales y livianas; se sirven públicas y se borran con el producto", async () => {
   const { as, stores } = await setup();
   assert.equal((await as("POST", "foto", { raw: "<script>alert(1)</script>", type: "image/jpeg" })).status, 415);

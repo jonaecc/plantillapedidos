@@ -52,7 +52,7 @@ export async function render(root, ctx) {
     fill(root, 
       h("div", { class: "row-head" }, h("h1", { text: "Productos" }), h("button", { class: "btn btn--sm", type: "button", text: "+ Nuevo producto", onclick: () => editar(null) })),
       h("p", { class: "lead", text: "Lo que cargues acá aparece en tu tienda. «Agotado hoy» lo saca solo por hoy; mañana vuelve solo." }),
-      lista.length ? cats.map((c) => [h("h2", { class: "cat-h", text: c }), h("ul", { class: "prods" }, lista.filter((p) => p.cat === c).map((p) => fila(p, lista.indexOf(p))))])
+      lista.length ? cats.map((c) => [h("div", { class: "cat-row" }, h("h2", { class: "cat-h", text: c }), h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Renombrar", "aria-label": "Renombrar la categoría " + c, onclick: () => renombrar(c) })), h("ul", { class: "prods" }, lista.filter((p) => p.cat === c).map((p) => fila(p, lista.indexOf(p))))])
         : emptyState("Todavía no cargaste productos.", h("button", { class: "btn", type: "button", text: "Cargar el primero", onclick: () => editar(null) })));
   };
 
@@ -62,6 +62,20 @@ export async function render(root, ctx) {
     [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
     try { lista = (await api.ordenar(ids)).productos; pintar(); } catch (e) { toast(e.message, true); }
   };
+
+  const renombrar = (c) => openDialog("Renombrar categoría", (close) => {
+    const err = h("p", { class: "err", role: "alert" });
+    const input = h("input", { value: c, maxlength: "30", "aria-label": "Nombre de la categoría" });
+    const ok = h("button", { class: "btn btn--block", type: "button", text: "Guardar nombre", onclick: async () => {
+      err.textContent = "";
+      ok.disabled = true;
+      try { lista = (await api.renombrarCategoria(c, input.value)).productos; toast("Categoría renombrada"); close(); pintar(); } catch (e) { err.textContent = e.message; ok.disabled = false; }
+    } });
+    return h("div", { class: "dlg-inner" },
+      h("label", { class: "field" }, h("span", { text: "Nombre que ve el cliente en la tienda" }), input),
+      h("p", { class: "mini", text: "Se cambia en todos los productos de esta categoría. Si ya existe otra con ese nombre, se juntan." }),
+      err, ok);
+  });
 
   const editar = (orig) => {
     const p = structuredClone(orig || { n: "", desc: "", cat: lista.at(-1)?.cat || "Productos", price: 0, foto: "", activo: true, dias: [], desde: "", hasta: "", anticipacion: 0, cupo: 0, maxPorPedido: 20, opciones: [], mensaje: false, mensajeLabel: "Mensaje o dedicatoria", agotado: [] });
@@ -93,6 +107,9 @@ export async function render(root, ctx) {
       const campo = (label, input, ayuda) => h("label", { class: "field" }, h("span", { text: label }), input, ayuda ? h("small", { class: "mini", text: ayuda }) : null);
       const num = (k, extra = {}) => h("input", { type: "number", inputmode: "numeric", min: "0", value: p[k] ?? 0, oninput: (e) => (p[k] = Number(e.target.value) || 0), ...extra });
       const txt = (k, extra = {}) => h("input", { value: p[k] ?? "", oninput: (e) => (p[k] = e.target.value), ...extra });
+
+      const catInput = txt("cat", { maxlength: "30", placeholder: "Ej: Tortas" });
+      const catOpciones = [...new Set(lista.map((x) => x.cat))];
 
       // Opciones (ej: Sabor: Chocolate / Frutilla +$2000)
       const gruposBox = h("div", { class: "rows" });
@@ -130,8 +147,9 @@ export async function render(root, ctx) {
         campo("Nombre", txt("n", { maxlength: "60", placeholder: "Ej: Torta de chocolate" })),
         h("div", { class: "form-grid two" },
           campo("Precio", num("price", { step: "100" })),
-          campo("Categoría", txt("cat", { maxlength: "30", list: "cats-list" }), "Agrupa los productos en la tienda"),
-          h("datalist", { id: "cats-list" }, [...new Set(lista.map((x) => x.cat))].map((c) => h("option", { value: c })))),
+          campo("Categoría", catInput, "Agrupa los productos en la tienda")),
+        catOpciones.length ? h("div", { class: "cat-chips" }, h("small", { text: "Tocá una tuya o escribí un nombre nuevo para crear otra:" }),
+          catOpciones.map((c) => h("button", { class: "btn btn--ghost btn--sm", type: "button", text: c, onclick: () => { p.cat = c; catInput.value = c; } }))) : null,
         campo("Descripción", h("textarea", { maxlength: "300", rows: "3", value: p.desc, oninput: (e) => (p.desc = e.target.value) })),
         h("label", { class: "check" }, h("input", { type: "checkbox", checked: p.activo, onchange: (e) => (p.activo = e.target.checked) }), "Visible en la tienda"),
         h("details", { open: p.opciones.length > 0 }, h("summary", { text: "Opciones y variantes (sabor, tamaño…)" }), gruposBox,
