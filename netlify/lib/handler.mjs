@@ -1,0 +1,164 @@
+// API pública: /api/pedidos  (la tienda). Nunca devuelve datos de otros clientes.
+import { createHash } from "node:crypto";
+import { isDateKey, metodosActivos, modosActivos, orderDays, remaining, todayAR, validateOrder } from "../../public/shared/rules.mjs";
+import { json, readJson } from "./http.mjs";
+import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger } from "./data.mjs";
+import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
+
+// Máximo de pedidos por dispositivo/red en un mismo día (frena a quien quiera llenar los cupos con pedidos falsos)
+export const MAX_PER_IP_PER_DAY = 5;
+
+// Lo que ve el cliente de cada producto (sin datos internos)
+export const publicProduct = (p) => ({
+  id: p.id, n: p.n, desc: p.desc, cat: p.cat, price: p.price, foto: p.foto, dias: p.dias, desde: p.desde, hasta: p.hasta,
+  anticipacion: p.anticipacion, cupo: p.cupo > 0, maxPorPedido: p.maxPorPedido, opciones: p.opciones,
+  mensaje: p.mensaje, mensajeLabel: p.mensajeLabel, agotado: p.agotado,
+});
+
+// Lo que el navegador necesita para dibujar la tienda. El alias/CBU NO se publica acá: se entrega recién al pedir.
+export function publicConfig(cfg, products, mp, now = new Date()) {
+  return {
+    salon: cfg.salon,
+    waNumber: cfg.waNumber,
+    abierto: cfg.abierto,
+    avisoCerrado: cfg.avisoCerrado,
+    aviso: cfg.aviso,
+    hoy: todayAR(now),
+    dias: orderDays(cfg, now),
+    daysAhead: cfg.daysAhead,
+    closedDays: cfg.closedDays,
+    cerrados: cfg.cerrados.map((c) => c.date),
+    corte: cfg.corte,
+    franjas: cfg.franjas.map(({ id, desde, hasta, tipo, dias }) => ({ id, desde, hasta, tipo, dias })),
+    modos: modosActivos(cfg),
+    retiro: cfg.retiro,
+    envio: { enabled: cfg.envio.enabled, zonas: cfg.envio.zonas, nota: cfg.envio.nota },
+    metodos: metodosActivos(cfg, !!mp?.configured),
+    adelanto: cfg.pago.adelanto,
+    efectivoLabel: cfg.pago.efectivo.label,
+    holdMinutes: cfg.pago.holdMinutes,
+    minimo: cfg.minimo,
+    politica: cfg.politica,
+    productos: products.filter((p) => p.activo).map(publicProduct),
+  };
+}
+
+// Estado de un pedido para su dueño (el link de seguimiento lleva la clave secreta del pedido)
+export function publicOrder(found, cfg, now = Date.now()) {
+  const { rec, archived } = found;
+  const p = rec.pago;
+  const mpVencido = rec.status === "pendiente" && p.metodo === "mercadopago" && !p.paid && p.holdUntil && p.holdUntil + GRACE_MINUTES * 60000 < now;
+  let estado = rec.status;
+  if (archived) estado = rec.cancelReason === "sin_pago" ? "vencido" : "cancelado";
+  else if (p.review) estado = "revision";
+  else if (mpVencido) estado = "vencido";
+  const esperandoMp = !archived && estado === "pendiente" && p.metodo === "mercadopago" && !p.paid;
+  return {
+    estado,
+    ref: makeRef(rec),
+    code: rec.code,
+    created: rec.created,
+    date: rec.date, franja: rec.franja, modo: rec.modo,
+    zona: rec.zona, direccion: rec.modo === "envio" ? rec.direccion : "",
+    retiro: rec.modo === "retiro" ? { direccion: cfg.retiro.direccion, nota: cfg.retiro.nota } : null,
+    firstName: String(rec.name || "").split(" ")[0],
+    items: rec.items.map(({ n, qty, opts, mensaje, subtotal }) => ({ n, qty, opts, mensaje, subtotal })),
+    subtotal: rec.subtotal, envio: rec.envio, total: rec.total,
+    pago: {
+      metodo: p.metodo, adelanto: p.adelanto, pagado: p.pagado || 0, saldo: Math.max(0, rec.total - (p.pagado || 0)), paid: p.paid,
+      holdUntil: esperandoMp ? p.holdUntil : null, payUrl: esperandoMp ? p.payUrl : null,
+    },
+    transferencia: !archived && p.metodo === "transferencia" && !p.paid
+      ? { amount: p.adelanto, alias: cfg.pago.transferencia.alias, cbu: cfg.pago.transferencia.cbu, holder: cfg.pago.transferencia.holder, nota: cfg.pago.transferencia.nota }
+      : null,
+    waNumber: cfg.waNumber,
+    salon: cfg.salon,
+  };
+}
+
+export function createHandler(stores, { mp = null, siteUrl = "" } = {}) {
+  const { pedidos, limites } = stores;
+
+  return async (req, context = {}) => {
+    const url = new URL(req.url);
+    const now = new Date();
+
+    if (req.method === "GET") {
+      const cfg = await loadConfig(stores);
+
+      // Seguimiento de un pedido (también es la pantalla a la que se vuelve desde Mercado Pago)
+      if (url.searchParams.has("pedido")) {
+        const raw = url.searchParams.get("pedido");
+        const ref = parseRef(raw);
+        if (!ref) return json({ error: "No encontramos ese pedido." }, 404);
+        await releaseExpired(stores);
+        const paymentId = url.searchParams.get("payment_id") || url.searchParams.get("collection_id");
+        if (paymentId && /^\d{3,20}$/.test(paymentId) && mp?.configured) {
+          try {
+            // Se verifica el pago contra Mercado Pago; nada de lo que venga en la URL se toma como cierto
+            const pay = await mp.getPayment(paymentId);
+            if (pay && pay.external_reference === raw) await applyPayment(stores, pay);
+          } catch { /* si Mercado Pago no responde, se muestra el estado guardado */ }
+        }
+        const found = await findOrder(stores, ref.code);
+        if (!found || found.rec.token !== ref.token) return json({ error: "No encontramos ese pedido." }, 404);
+        return json(publicOrder(found, cfg));
+      }
+
+      const products = await loadProducts(stores);
+      if (url.searchParams.has("config")) return json(publicConfig(cfg, products, mp, now));
+
+      // Lo que queda libre en un día (franjas y productos con cupo). Sin datos de nadie.
+      if (url.searchParams.has("dia")) {
+        const date = url.searchParams.get("dia");
+        if (!isDateKey(date)) return json({ error: "Fecha inválida." }, 400);
+        await releaseExpired(stores);
+        return json(remaining(cfg, products, await readLedger(stores, date), date));
+      }
+      return json({ error: "No encontrado." }, 404);
+    }
+
+    if (req.method === "POST") {
+      const { body, error: bad } = await readJson(req, 16000);
+      if (bad) return bad;
+      const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
+      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured });
+      if (error) return json({ error }, 400);
+
+      // Tope diario por dispositivo/red (no se guarda la IP, solo un hash)
+      let limKey = null;
+      let usados = 0;
+      if (context.ip) {
+        limKey = "pedido_" + todayAR(now) + "_" + createHash("sha256").update(String(context.ip)).digest("hex").slice(0, 32);
+        usados = Number(await limites.get(limKey, { type: "json" })) || 0;
+        if (usados >= MAX_PER_IP_PER_DAY) return json({ error: "Ya hiciste varios pedidos hoy desde este dispositivo. Escribinos por WhatsApp." }, 429);
+      }
+
+      await releaseExpired(stores);
+      const created = await createOrder(stores, cfg, products, value, { source: "web", now: now.getTime() });
+      if (created.error) return json({ error: created.error }, created.cupo ? 409 : 500);
+      const { key, rec } = created;
+
+      let pay = null;
+      if (rec.pago.metodo === "mercadopago" && rec.pago.adelanto > 0) {
+        try {
+          const origin = (siteUrl || url.origin).replace(/\/$/, "");
+          rec.pago.holdUntil = now.getTime() + cfg.pago.holdMinutes * 60000;
+          const pref = await mp.createPreference(buildPreference({ cfg, rec, origin, now: now.getTime() }));
+          rec.pago.prefId = pref.id;
+          rec.pago.payUrl = pref.url;
+          await pedidos.setJSON(key, rec);
+          await addHold(stores, rec.code, rec.pago.holdUntil);
+          pay = { url: pref.url, amount: rec.pago.adelanto, minutes: cfg.pago.holdMinutes };
+        } catch {
+          await discardOrder(stores, key, rec); // si no se pudo armar el cobro, el cupo se libera enseguida
+          return json({ error: "No pudimos iniciar el pago. Probá de nuevo en un momento o elegí otra forma de pago." }, 502);
+        }
+      }
+      if (limKey) await limites.setJSON(limKey, usados + 1);
+      return json({ ok: true, ref: makeRef(rec), pay, pedido: publicOrder({ rec, archived: false }, cfg) }, 201);
+    }
+
+    return json({ error: "Método no permitido." }, 405);
+  };
+}

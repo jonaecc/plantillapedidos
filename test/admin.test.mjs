@@ -1,0 +1,266 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
+import { createHandler } from "../netlify/lib/handler.mjs";
+import { createFotoHandler, imageType } from "../netlify/lib/fotos.mjs";
+import { findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
+import { CONFIG, fakeStores, seed } from "./helpers.mjs";
+
+const PASS = "clave-super-larga-1234";
+const DIAS = orderDays(normalizeConfig(CONFIG).config);
+const FUT = DIAS.at(-1), FUT2 = DIAS.at(-2);
+const HOY = todayAR();
+
+async function setup({ token = PASS, cfg = {}, mailer = null } = {}) {
+  const stores = fakeStores();
+  await seed(stores, cfg);
+  const admin = createAdminHandler(stores, { adminToken: token, mailer });
+  const pub = createHandler(stores);
+  const call = async (method, route, { body, cookie, ip = "1.1.1.1", csrf = true, raw, type } = {}) => {
+    const r = await admin(new Request("http://x/api/admin/" + route, {
+      method,
+      body: raw ?? (body ? JSON.stringify(body) : undefined),
+      headers: { ...(cookie ? { cookie } : {}), ...(csrf ? { "x-requested-with": "pedidos" } : {}), ...(type ? { "content-type": type } : {}) },
+    }), { ip });
+    return { status: r.status, headers: r.headers, body: await r.json() };
+  };
+  const login = (password = PASS, ip) => call("POST", "login", { body: { password }, ip });
+  const cookie = (await login()).headers?.get("set-cookie")?.split(";")[0];
+  const as = (method, route, opts = {}) => call(method, route, { cookie, ...opts });
+  const order = async (extra = {}) => {
+    const r = await pub(new Request("http://x/api/pedidos", { method: "POST", body: JSON.stringify({
+      modo: "retiro", date: FUT, franja: "manana01", name: "Ana Pérez", phone: "2944123456", metodo: "efectivo",
+      items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Chocolate" }] }], ...extra,
+    }) }), { ip: String(Math.random()) });
+    const j = await r.json();
+    assert.equal(r.status, 201, j.error);
+    return j.ref.split(".")[0];
+  };
+  return { stores, call, login, as, order, cookie };
+}
+
+// ---------- Login y sesión ----------
+test("login correcto: cookie HttpOnly + Secure + SameSite=Strict, y /me entra", async () => {
+  const { login, call } = await setup();
+  const r = await login();
+  assert.equal(r.status, 200);
+  const c = r.headers.get("set-cookie");
+  assert.match(c, /HttpOnly/); assert.match(c, /Secure/); assert.match(c, /SameSite=Strict/); assert.match(c, /Path=\/api\/admin/);
+  assert.equal((await call("GET", "me", { cookie: c.split(";")[0] })).status, 200);
+});
+
+test("sin sesión o con cookie falsa: 401 en todo", async () => {
+  const { call } = await setup();
+  for (const route of ["me", "resumen", "pedidos", "productos", "clientes", "metricas", "config"]) {
+    assert.equal((await call("GET", route)).status, 401, route);
+    assert.equal((await call("GET", route, { cookie: "tx_session=9999999999.firmafalsa" })).status, 401, route);
+  }
+  assert.equal((await call("POST", "foto", { raw: "x" })).status, 401);
+});
+
+test("clave incorrecta, bloqueo tras varios intentos y panel apagado sin ADMIN_TOKEN", async () => {
+  const { login } = await setup();
+  const r = await login("mala-mala-mala-mala", "5.5.5.5");
+  assert.equal(r.status, 401);
+  for (let i = 0; i < 4; i++) await login("mala-mala-mala-mala", "5.5.5.5");
+  assert.equal((await login(PASS, "5.5.5.5")).status, 429);
+  const corto = await setup({ token: "corta" });
+  assert.equal((await corto.login("corta")).status, 401);
+});
+
+test("sin el encabezado propio, los cambios se rechazan (CSRF)", async () => {
+  const { as } = await setup();
+  assert.equal((await as("POST", "pedido", { body: { code: "AAAAAA", action: "cancelar" }, csrf: false })).status, 403);
+  assert.equal((await as("PUT", "config", { body: CONFIG, csrf: false })).status, 403);
+  assert.equal((await as("GET", "pedidos", { csrf: false })).status, 200); // leer sí
+});
+
+// ---------- Pedidos ----------
+test("lista de pedidos por rango y búsqueda por código", async () => {
+  const { as, order } = await setup();
+  const code = await order();
+  await order({ date: FUT2 });
+  const r = await as("GET", `pedidos?desde=${FUT}&hasta=${FUT}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.pedidos.length, 1);
+  assert.equal(r.body.pedidos[0].phone, "2944123456"); // el panel sí ve el teléfono
+  assert.equal((await as("GET", "pedidos")).body.pedidos.length, 2);
+  assert.equal((await as("GET", "buscar?code=" + code.toLowerCase())).body.pedido.code, code);
+  assert.equal((await as("GET", "buscar?code=ZZZZZZ")).status, 404);
+  assert.equal((await as("GET", `pedidos?desde=${FUT}&hasta=${HOY}`)).status, 400);
+});
+
+test("estados: listo, y entregado/no retiró solo desde el día del pedido", async () => {
+  const { as, order } = await setup();
+  const code = await order();
+  const r = await as("POST", "pedido", { body: { code, action: "estado", estado: "listo" } });
+  assert.equal(r.body.pedido.status, "listo");
+  assert.match((await as("POST", "pedido", { body: { code, action: "estado", estado: "entregado" } })).body.error, /Todavía/);
+  assert.equal((await as("POST", "pedido", { body: { code, action: "estado", estado: "inventado" } })).status, 400);
+  assert.equal((await as("POST", "pedido", { body: { code, action: "estado", estado: "cancelado" } })).status, 400);
+});
+
+test("pagos: transferencia recibida confirma el pedido; cobrar todo deja saldo cero", async () => {
+  const { as, order } = await setup({ cfg: { pago: { ...CONFIG.pago, adelanto: { modo: "sena", percent: 50 } } } });
+  const code = await order({ metodo: "transferencia" });
+  let r = await as("GET", "resumen");
+  assert.equal(r.body.pagosPendientes.length, 1);
+  r = await as("POST", "pedido", { body: { code, action: "pago", monto: "adelanto" } });
+  assert.deepEqual({ s: r.body.pedido.status, p: r.body.pedido.pago.pagado }, { s: "confirmado", p: 10000 });
+  r = await as("POST", "pedido", { body: { code, action: "pago", monto: "total" } });
+  assert.equal(r.body.pedido.pago.pagado, 20000);
+  r = await as("POST", "pedido", { body: { code, action: "pago", monto: "nada" } });
+  assert.equal(r.body.pedido.pago.pagado, 0);
+  assert.equal((await as("POST", "pedido", { body: { code, action: "pago", monto: "mucho" } })).status, 400);
+  assert.equal((await as("GET", "resumen")).body.pagosPendientes.length, 0);
+});
+
+test("cancelar libera el cupo y archiva el pedido", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order({ items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] });
+  assert.equal((await readLedger(stores, FUT)).productos.ptorta01, 2);
+  assert.equal((await as("POST", "pedido", { body: { code, action: "cancelar" } })).status, 200);
+  assert.deepEqual(await readLedger(stores, FUT), { pedidos: 0, franjas: {}, productos: {} });
+  const f = await findOrder(stores, code);
+  assert.equal(f.archived, true);
+  assert.equal(f.rec.cancelReason, "panel");
+  assert.match((await as("POST", "pedido", { body: { code, action: "cancelar" } })).body.error, /cancelado/);
+  assert.equal((await as("GET", `pedidos?desde=${FUT}&hasta=${FUT}&cancelados=1`)).body.pedidos[0].status, "cancelado");
+});
+
+test("reprogramar: mueve el cupo al nuevo día, respeta límites y permite forzar", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  // FUT2 ya tiene las 3 tortas vendidas
+  await order({ date: FUT2, items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] });
+  await order({ date: FUT2 });
+  const lleno = await as("POST", "pedido", { body: { code, action: "reprogramar", date: FUT2, franja: "tarde001" } });
+  assert.equal(lleno.status, 409);
+  assert.equal(lleno.body.puedeForzar, true);
+  const r = await as("POST", "pedido", { body: { code, action: "reprogramar", date: FUT2, franja: "tarde001", forzar: true } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.pedido.date, FUT2);
+  assert.equal((await readLedger(stores, FUT2)).productos.ptorta01, 4);
+  assert.deepEqual((await readLedger(stores, FUT)).productos, {});
+  assert.equal((await findOrder(stores, code)).key, `${FUT2}_${code}`);
+  assert.match((await as("POST", "pedido", { body: { code, action: "reprogramar", date: "2020-01-01", franja: "tarde001" } })).body.error, /fecha/);
+});
+
+test("pedido manual: para hoy, con pago registrado y avisando si supera el cupo", async () => {
+  const { as, stores } = await setup();
+  const base = { modo: "retiro", date: HOY, franja: "tarde001", name: "Luis", phone: "1155551234", metodo: "efectivo", items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Frutilla" }] }] };
+  const r = await as("POST", "pedido-nuevo", { body: { ...base, pagado: "total" } });
+  assert.equal(r.status, 201, r.body.error);
+  assert.deepEqual({ s: r.body.pedido.status, src: r.body.pedido.source, p: r.body.pedido.pago.pagado }, { s: "confirmado", src: "manual", p: 44000 });
+  const sin = await as("POST", "pedido-nuevo", { body: { ...base } });
+  assert.equal(sin.status, 409);
+  assert.equal(sin.body.puedeForzar, true);
+  assert.equal((await as("POST", "pedido-nuevo", { body: { ...base, forzar: true } })).status, 201);
+  assert.equal((await readLedger(stores, HOY)).productos.ptorta01, 4);
+});
+
+test("avisos de WhatsApp y nota interna quedan guardados", async () => {
+  const { as, order } = await setup();
+  const code = await order();
+  const r = await as("POST", "pedido", { body: { code, action: "avisado", tipo: "listo" } });
+  assert.ok(r.body.pedido.avisos.listo > 0);
+  assert.equal((await as("POST", "pedido", { body: { code, action: "avisado", tipo: "spam" } })).status, 400);
+  const n = await as("POST", "pedido", { body: { code, action: "nota", nota: "Paga con billete grande" } });
+  assert.equal(n.body.pedido.notaInterna, "Paga con billete grande");
+});
+
+// ---------- Productos y fotos ----------
+const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+
+test("productos: crear, editar, agotar por un día, ordenar y borrar", async () => {
+  const { as } = await setup();
+  let r = await as("POST", "producto", { body: { n: "Budín", price: 7000, cat: "Budines" } });
+  assert.equal(r.status, 200);
+  const id = r.body.producto.id;
+  assert.equal(r.body.productos.length, 5);
+  r = await as("POST", "producto", { body: { ...r.body.producto, price: 7500 } });
+  assert.equal(r.body.producto.price, 7500);
+  assert.equal(r.body.productos.length, 5);
+  assert.match((await as("POST", "producto", { body: { n: "" } })).body.error, /nombre/);
+  r = await as("POST", "producto-agotado", { body: { id, date: FUT } });
+  assert.deepEqual(r.body.productos.find((p) => p.id === id).agotado, [FUT]);
+  r = await as("POST", "producto-agotado", { body: { id, date: FUT, agotado: false } });
+  assert.deepEqual(r.body.productos.find((p) => p.id === id).agotado, []);
+  r = await as("POST", "productos-orden", { body: { ids: [id, "pmedia01"] } });
+  assert.deepEqual(r.body.productos.slice(0, 2).map((p) => p.id), [id, "pmedia01"]);
+  r = await as("POST", "producto-borrar", { body: { id } });
+  assert.equal(r.body.productos.length, 4);
+  assert.equal((await as("POST", "producto-borrar", { body: { id } })).status, 404);
+});
+
+test("fotos: solo imágenes reales y livianas; se sirven públicas y se borran con el producto", async () => {
+  const { as, stores } = await setup();
+  assert.equal((await as("POST", "foto", { raw: "<script>alert(1)</script>", type: "image/jpeg" })).status, 415);
+  assert.equal((await as("POST", "foto", { raw: new Uint8Array(950 * 1024).fill(0xff) })).status, 413);
+  const up = await as("POST", "foto", { raw: JPG, type: "image/jpeg" });
+  assert.equal(up.status, 201);
+  const fotos = createFotoHandler(stores);
+  const r = await fotos(new Request("http://x/fotos/" + up.body.id), { params: { id: up.body.id } });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "image/jpeg");
+  assert.match(r.headers.get("cache-control"), /immutable/);
+  assert.equal((await fotos(new Request("http://x/fotos/../config"), { params: { id: "../config" } })).status, 404);
+  const p = await as("POST", "producto", { body: { n: "Con foto", price: 1, foto: up.body.id } });
+  await as("POST", "producto-borrar", { body: { id: p.body.producto.id } });
+  assert.equal(await stores.fotos.get(up.body.id), null);
+  assert.equal(imageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]).buffer), "image/png");
+});
+
+// ---------- Ajustes ----------
+test("ajustes: guarda lo válido, rechaza lo inválido y no deja activar Mercado Pago sin conectar", async () => {
+  const { as } = await setup();
+  const cur = (await as("GET", "config")).body.config;
+  let r = await as("PUT", "config", { body: { ...cur, minimo: 5000, aviso: "¡Pedí tu rosca!" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.config.minimo, 5000);
+  r = await as("PUT", "config", { body: { ...cur, franjas: [] } });
+  assert.equal(r.status, 400);
+  r = await as("PUT", "config", { body: { ...cur, pago: { ...cur.pago, mp: { enabled: true } } } });
+  assert.match(r.body.error, /Mercado Pago/);
+});
+
+test("clientes y métricas se arman con los pedidos", async () => {
+  const { as, order } = await setup();
+  await order();
+  await order({ name: "Ana P.", phone: "+54 9 2944 12-3456" }); // mismo número escrito distinto
+  await order({ name: "Juan", phone: "1155550000" });
+  const c = (await as("GET", "clientes")).body.clientes;
+  assert.equal(c.length, 2);
+  assert.equal(c.find((x) => x.key === "5492944123456").history.length, 2);
+  assert.equal((await as("POST", "cliente-nota", { body: { key: "5492944123456", notes: "Celíaca" } })).status, 200);
+  assert.equal((await as("GET", "clientes")).body.clientes.find((x) => x.key === "5492944123456").notes, "Celíaca");
+  const m = (await as("GET", "metricas?dias=90")).body.metricas;
+  assert.equal(m.dias, 90);
+});
+
+test("aviso diario de prueba: avisa si falta configurar el correo", async () => {
+  const { as } = await setup();
+  assert.match((await as("POST", "recordatorio-prueba")).body.error, /RESEND_API_KEY/);
+  const sent = [];
+  const conMail = await setup({ mailer: { configured: true, send: async (m) => sent.push(m) }, cfg: { reminders: { enabled: true, email: "yo@negocio.com", hour: 20 } } });
+  const r = await conMail.as("POST", "recordatorio-prueba");
+  assert.equal(r.status, 200);
+  assert.match(sent[0].subject, /^\[Prueba\]/);
+});
+
+test("resumen: pedidos de hoy y de mañana, y pedidos viejos sin cerrar", async () => {
+  const { as, stores } = await setup();
+  const manual = (date) => as("POST", "pedido-nuevo", { body: { modo: "retiro", date, franja: "tarde001", name: "Luis", phone: "1155551234", metodo: "efectivo", items: [{ pid: "pmedia01", qty: 1 }] } });
+  await manual(HOY);
+  await manual(addDays(HOY, 1));
+  const r = (await as("GET", "resumen")).body;
+  assert.equal(r.pedidosHoy.length, 1);
+  assert.equal(r.pedidosManana.length, 1);
+  // Simula un pedido de ayer que quedó sin marcar
+  const { blobs } = await stores.pedidos.list();
+  const k = blobs.find((b) => b.key.startsWith(HOY)).key;
+  const rec = await stores.pedidos.get(k, { type: "json" });
+  await stores.pedidos.setJSON(`${addDays(HOY, -1)}_${rec.code}`, { ...rec, date: addDays(HOY, -1) });
+  assert.equal((await as("GET", "resumen")).body.sinCerrar.length, 1);
+});

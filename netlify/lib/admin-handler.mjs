@@ -1,0 +1,311 @@
+// API del panel: /api/admin/*  (solo con sesión iniciada, salvo login).
+import {
+  STATUSES, addDays, dayClosed, dowOf, isDateKey, normalizeConfig, normalizeProduct, todayAR, validateOrder, ID_RE,
+} from "../../public/shared/rules.mjs";
+import { json, readJson } from "./http.mjs";
+import {
+  checkPassword, clearCookie, clearFails, hasSession, lockState, makeCookie, MAX_FAILS, panelEnabled, registerFail,
+} from "./auth.mjs";
+import {
+  archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
+  saveClientNote, saveConfig, saveProducts, CODE_RE,
+} from "./data.mjs";
+import { computeMetrics, pagosPendientes } from "./metrics.mjs";
+import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs";
+import { CALLBACK_PATH, deleteConnection, startConnect } from "./mp-oauth.mjs";
+import { MAIL_ERRORS } from "./mail.mjs";
+import { buildReminderEmail, pedidosDe } from "./reminders.mjs";
+import { deleteFoto, saveFoto } from "./fotos.mjs";
+
+export const CSRF_HEADER = "pedidos";
+const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
+
+export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "" } = {}) {
+  const { pedidos, limites } = stores;
+
+  return async (req, context = {}) => {
+    const url = new URL(req.url);
+    const route = url.pathname.replace(/^\/api\/admin\/?/, "").replace(/\/$/, "");
+    const m = req.method;
+    const now = new Date();
+
+    // ---------- Login (único endpoint sin sesión) ----------
+    if (route === "login" && m === "POST") {
+      if (req.headers.get("x-requested-with") !== CSRF_HEADER) return json({ error: "Pedido no permitido." }, 403);
+      const lock = await lockState(limites, context.ip);
+      if (lock.locked) {
+        return json({ error: "Demasiados intentos. Probá de nuevo más tarde.", retryAfter: lock.retryAfter }, 429, { "retry-after": String(lock.retryAfter) });
+      }
+      const { body, error: bad } = await readJson(req, 500);
+      if (bad) return bad;
+      if (!checkPassword(adminToken, typeof body?.password === "string" ? body.password : "")) {
+        const { fails } = await registerFail(limites, context.ip);
+        const left = MAX_FAILS - (fails % MAX_FAILS);
+        return json({ error: "Clave incorrecta.", ...(left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {}) }, 401);
+      }
+      await clearFails(limites, context.ip);
+      return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret) });
+    }
+
+    if (route === "logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": clearCookie() });
+
+    // ---------- Todo lo demás exige sesión ----------
+    if (!panelEnabled(adminToken) || !hasSession(req, adminToken, sessionSecret)) return json({ error: "No autorizado." }, 401);
+    // Los cambios exigen un encabezado propio: bloquea pedidos armados desde otros sitios (CSRF)
+    if (m !== "GET" && req.headers.get("x-requested-with") !== CSRF_HEADER) return json({ error: "Pedido no permitido." }, 403);
+
+    // Fotos: el cuerpo es la imagen, no JSON
+    if (route === "foto" && m === "POST") {
+      const r = await saveFoto(stores, req);
+      return r.error ? json({ error: r.error }, r.status) : json({ ok: true, id: r.id }, 201);
+    }
+
+    const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
+    const hoy = todayAR(now);
+    const body = async (max = 2000) => readJson(req, max);
+
+    if (route === "me" && m === "GET") return json({ ok: true, salon: cfg.salon });
+
+    // ---------- Resumen de inicio ----------
+    if (route === "resumen" && m === "GET") {
+      await releaseExpired(stores);
+      const records = await readRange(stores, addDays(hoy, -90));
+      const manana = addDays(hoy, 1);
+      return json({
+        hoy,
+        salon: cfg.salon,
+        abierto: cfg.abierto,
+        waNumber: cfg.waNumber,
+        pedidosHoy: pedidosDe(records, hoy).concat(records.filter((r) => !r.archived && r.date === hoy && r.status === "entregado")),
+        pedidosManana: pedidosDe(records, manana),
+        manana,
+        proximos7: records.filter((r) => !r.archived && r.date > hoy && r.date <= addDays(hoy, 7) && r.status !== "cancelado").length,
+        pagosPendientes: pagosPendientes(records),
+        // Pedidos de días que ya pasaron y siguen sin cerrar (entregado / no retiró)
+        sinCerrar: records.filter((r) => !r.archived && r.date < hoy && ["confirmado", "listo", "pendiente"].includes(r.status)),
+        metricas: computeMetrics(records, 30, now),
+        pagosSinPedido: await listOrphans(stores),
+      });
+    }
+
+    // ---------- Pedidos de un rango de fechas ----------
+    if (route === "pedidos" && m === "GET") {
+      await releaseExpired(stores);
+      const desde = isDateKey(url.searchParams.get("desde")) ? url.searchParams.get("desde") : hoy;
+      const hasta = isDateKey(url.searchParams.get("hasta")) ? url.searchParams.get("hasta") : addDays(hoy, cfg.daysAhead);
+      if (hasta < desde || hasta > addDays(desde, 120)) return json({ error: "Rango de fechas inválido." }, 400);
+      const rows = await readRange(stores, desde, hasta, { archived: url.searchParams.get("cancelados") === "1" });
+      return json({ hoy, desde, hasta, config: cfg, productos: products, pedidos: rows });
+    }
+
+    // ---------- Buscar un pedido por código ----------
+    if (route === "buscar" && m === "GET") {
+      const code = String(url.searchParams.get("code") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const found = CODE_RE.test(code) ? await findOrder(stores, code) : null;
+      if (!found) return json({ error: "No encontramos un pedido con ese código." }, 404);
+      return json({ pedido: { key: found.key, ...found.rec, ...(found.archived ? { archived: true } : {}) } });
+    }
+
+    // ---------- Acciones sobre un pedido ----------
+    if (route === "pedido" && m === "POST") {
+      const { body: b, error: bad } = await body(1500);
+      if (bad) return bad;
+      const found = await findOrder(stores, String(b?.code || ""));
+      if (!found) return json({ error: "Ese pedido ya no existe." }, 404);
+      if (found.archived) return json({ error: "Ese pedido está cancelado." }, 400);
+      const { key, rec } = found;
+      const save = async (r) => { await pedidos.setJSON(key, r); return json({ ok: true, pedido: { key, ...r } }); };
+
+      switch (b.action) {
+        case "estado": {
+          if (!ESTADOS_PANEL.includes(b.estado)) return json({ error: "Estado inválido." }, 400);
+          if ((b.estado === "entregado" || b.estado === "no_retiro") && rec.date > hoy) return json({ error: "Todavía no llegó el día de este pedido." }, 400);
+          rec.status = b.estado;
+          if (b.estado === "entregado" && b.cobrado === true) rec.pago = { ...rec.pago, pagado: rec.total, paidAt: rec.pago.paidAt || now.getTime() };
+          if (b.estado !== "pendiente") await removeHold(stores, rec.code); // ya no hay que liberarlo solo
+          return save(rec);
+        }
+        case "pago": {
+          // Quien administra registra lo cobrado: la seña/adelanto, el total o nada
+          const p = rec.pago;
+          if (b.monto === "nada") rec.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
+          else if (b.monto === "adelanto") rec.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
+          else if (b.monto === "total") rec.pago = { ...p, pagado: rec.total, paid: true, paidAt: now.getTime(), review: null };
+          else return json({ error: "Monto inválido." }, 400);
+          if (rec.pago.paid) {
+            await removeHold(stores, rec.code);
+            if (rec.status === "pendiente") rec.status = "confirmado";
+          }
+          return save(rec);
+        }
+        case "avisado": {
+          // Quien administra mandó (o desmarca) un mensaje por WhatsApp: se guarda para no repetirlo
+          if (!["confirmado", "listo", "recordatorio", "pago", "encamino"].includes(b.tipo)) return json({ error: "Aviso inválido." }, 400);
+          rec.avisos = { ...rec.avisos, [b.tipo]: b.done === false ? null : now.getTime() };
+          return save(rec);
+        }
+        case "nota": {
+          rec.notaInterna = String(b.nota ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, 500);
+          return save(rec);
+        }
+        case "cancelar": {
+          await archiveOrder(stores, key, rec, "panel", now.getTime());
+          return json({ ok: true });
+        }
+        case "reprogramar": {
+          if (rec.pago.metodo === "mercadopago" && rec.status === "pendiente" && !rec.pago.paid) {
+            return json({ error: "Este pedido está esperando el pago. Esperá el pago o cancelalo." }, 400);
+          }
+          const date = String(b.date || "");
+          if (!isDateKey(date) || date < hoy || dayClosed(cfg, date)) return json({ error: "Esa fecha no está disponible." }, 400);
+          const f = cfg.franjas.find((x) => x.id === b.franja && (!x.dias.length || x.dias.includes(dowOf(date))) && (x.tipo === "ambos" || x.tipo === rec.modo));
+          if (!f) return json({ error: "Elegí una franja horaria de ese día." }, 400);
+          if (date === rec.date && f.id === rec.franja.id) return json({ error: "Elegí una fecha o franja distinta a la actual." }, 400);
+          const r = await moveOrder(stores, cfg, products, key, rec, { date, franja: { id: f.id, desde: f.desde, hasta: f.hasta } }, { force: b.forzar === true });
+          if (r.error) return json({ error: r.error, puedeForzar: !!r.cupo }, 409);
+          return json({ ok: true, pedido: { key: r.key, ...r.rec } });
+        }
+        default:
+          return json({ error: "Acción inválida." }, 400);
+      }
+    }
+
+    // ---------- Pedido cargado a mano (por WhatsApp, teléfono o en el local) ----------
+    if (route === "pedido-nuevo" && m === "POST") {
+      const { body: b, error: bad } = await body(16000);
+      if (bad) return bad;
+      const { error, value } = validateOrder({ ...b, website: "" }, cfg, products, { now, manual: true });
+      if (error) return json({ error }, 400);
+      const pagado = b.pagado === "total" ? value.total : Math.max(0, Math.min(value.total, Math.round(Number(b.pagado) || 0)));
+      const r = await createOrder(stores, cfg, products, value, { source: "manual", now: now.getTime(), force: b.forzar === true, pagado });
+      if (r.error) return json({ error: r.error, puedeForzar: !!r.cupo }, r.cupo ? 409 : 500);
+      return json({ ok: true, pedido: { key: r.key, ...r.rec } }, 201);
+    }
+
+    // ---------- Cupos de un día (para ver cuánto queda) ----------
+    if (route === "cupos" && m === "GET") {
+      const date = url.searchParams.get("dia");
+      if (!isDateKey(date)) return json({ error: "Fecha inválida." }, 400);
+      return json({ date, ledger: await readLedger(stores, date) });
+    }
+
+    // ---------- Productos ----------
+    if (route === "productos" && m === "GET") return json({ productos: products, hoy });
+    if (route === "producto" && m === "POST") {
+      const { body: b, error: bad } = await body(8000);
+      if (bad) return bad;
+      const { product, errors } = normalizeProduct(b, { strict: true });
+      if (errors.length) return json({ error: errors[0], errors }, 400);
+      const i = products.findIndex((p) => p.id === b?.id);
+      if (i >= 0) {
+        if (products[i].foto && products[i].foto !== product.foto) await deleteFoto(stores, products[i].foto);
+        products[i] = product;
+      } else {
+        if (products.length >= 300) return json({ error: "Llegaste al máximo de 300 productos." }, 400);
+        product.orden = products.reduce((mx, p) => Math.max(mx, p.orden), 0) + 1;
+        products.push(product);
+      }
+      const list = await saveProducts(stores, products, now);
+      return json({ ok: true, producto: list.find((p) => p.id === product.id), productos: list });
+    }
+    if (route === "producto-borrar" && m === "POST") {
+      const { body: b, error: bad } = await body(300);
+      if (bad) return bad;
+      const p = products.find((x) => x.id === b?.id);
+      if (!p) return json({ error: "Ese producto ya no existe." }, 404);
+      await deleteFoto(stores, p.foto);
+      return json({ ok: true, productos: await saveProducts(stores, products.filter((x) => x.id !== p.id), now) });
+    }
+    if (route === "producto-agotado" && m === "POST") {
+      // "Agotado hoy" (o cualquier día): se deja de ofrecer ese día sin tocar el resto
+      const { body: b, error: bad } = await body(300);
+      if (bad) return bad;
+      const p = products.find((x) => x.id === b?.id);
+      if (!p) return json({ error: "Ese producto ya no existe." }, 404);
+      const date = String(b.date || "");
+      if (!isDateKey(date) || date < hoy) return json({ error: "Fecha inválida." }, 400);
+      p.agotado = b.agotado === false ? p.agotado.filter((d) => d !== date) : [...new Set([...p.agotado, date])];
+      return json({ ok: true, productos: await saveProducts(stores, products, now) });
+    }
+    if (route === "productos-orden" && m === "POST") {
+      const { body: b, error: bad } = await body(8000);
+      if (bad) return bad;
+      const ids = Array.isArray(b?.ids) ? b.ids.map(String).filter((x) => ID_RE.test(x)) : [];
+      const pos = new Map(ids.map((id, i) => [id, i + 1]));
+      for (const p of products) p.orden = pos.get(p.id) ?? ids.length + 1 + p.orden;
+      return json({ ok: true, productos: await saveProducts(stores, products, now) });
+    }
+
+    // ---------- Clientes ----------
+    if (route === "clientes" && m === "GET") return json({ clientes: await buildClients(stores, now) });
+    if (route === "cliente-nota" && m === "POST") {
+      const { body: b, error: bad } = await body(1000);
+      if (bad) return bad;
+      const key = String(b?.key || "");
+      if (!/^\+?\d{6,20}$/.test(key)) return json({ error: "Cliente inválido." }, 400);
+      const note = String(b?.notes ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
+      await saveClientNote(stores, key, note);
+      return json({ ok: true });
+    }
+
+    // ---------- Métricas ----------
+    if (route === "metricas" && m === "GET") {
+      const dias = [7, 30, 90].includes(Number(url.searchParams.get("dias"))) ? Number(url.searchParams.get("dias")) : 30;
+      const records = await readRange(stores, addDays(hoy, -365), hoy);
+      return json({ metricas: computeMetrics(records, dias, now) });
+    }
+
+    // ---------- Ajustes ----------
+    const origin = (siteUrl || url.origin).replace(/\/$/, "");
+    const mpInfo = {
+      configured: !!mp?.configured,
+      source: mp?.source ?? (mp?.configured ? "token" : null), // "oauth" = cuenta conectada · "token" = clave cargada en Netlify
+      userId: mp?.userId || "",
+      needsReconnect: !!mp?.needsReconnect,
+      webhookUrl: origin + "/api/mp/webhook",
+      oauth: { available: !!oauth?.configured, redirectUri: origin + CALLBACK_PATH },
+    };
+    const mailInfo = { configured: !!mailer?.configured };
+    if (route === "mp-conectar" && m === "POST") {
+      if (!oauth?.configured) return json({ error: "Falta cargar MP_CLIENT_ID y MP_CLIENT_SECRET en Netlify." }, 400);
+      return json({ url: await startConnect(stores, oauth, origin + CALLBACK_PATH) });
+    }
+    if (route === "mp-desconectar" && m === "POST") {
+      await deleteConnection(stores);
+      return json({ ok: true });
+    }
+    if (route === "config" && m === "GET") return json({ config: cfg, mp: mpInfo, mail: mailInfo, hoy });
+    if (route === "config" && m === "PUT") {
+      const { body: b, error: bad } = await body(20000);
+      if (bad) return bad;
+      const { config, errors } = normalizeConfig(b, { strict: true, now });
+      if (errors.length) return json({ error: errors[0], errors }, 400);
+      if (config.pago.mp.enabled && !mp?.configured) {
+        return json({ error: "Mercado Pago todavía no está conectado: conectá tu cuenta desde Ajustes." }, 400);
+      }
+      await saveConfig(stores, config);
+      return json({ ok: true, config, mp: mpInfo, mail: mailInfo });
+    }
+    if (route === "recordatorio-prueba" && m === "POST") {
+      if (!mailer?.configured) return json({ error: MAIL_ERRORS.sin_clave }, 400);
+      if (!cfg.reminders.email) return json({ error: "Guardá primero el correo del aviso diario." }, 400);
+      const date = addDays(hoy, 1);
+      const lista = pedidosDe(await readRange(stores, date, date, { archived: false }), date);
+      try {
+        await mailer.send({ to: cfg.reminders.email, ...buildReminderEmail({ cfg, date, pedidos: lista, panelUrl: origin + "/admin/#/produccion", prueba: true }) });
+      } catch (e) {
+        return json({ error: MAIL_ERRORS[e.code] || MAIL_ERRORS.envio }, 502);
+      }
+      return json({ ok: true, to: cfg.reminders.email });
+    }
+    if (route === "pago-huerfano" && m === "POST") {
+      const { body: b, error: bad } = await body(300);
+      if (bad) return bad;
+      if (!/^\d{3,20}$/.test(String(b?.paymentId ?? ""))) return json({ error: "Pago inválido." }, 400);
+      await dismissOrphan(stores, String(b.paymentId));
+      return json({ ok: true });
+    }
+
+    return json({ error: "No encontrado." }, 404);
+  };
+}

@@ -1,0 +1,211 @@
+// Ajustes: tienda abierta/cerrada, días y horarios, retiro y envío, cobros, condiciones y aviso diario.
+import { money } from "../../../shared/rules.mjs";
+import { api } from "../api.js";
+import { DN, fechaLarga, h, toast, fill } from "../ui.js";
+
+const MP_AVISOS = {
+  ok: ["Cuenta de Mercado Pago conectada. Ahora tildá «Mercado Pago» en Cobros y tocá Guardar cambios", false],
+  cancelado: ["Cancelaste la conexión con Mercado Pago", true],
+  estado: ["El enlace de conexión venció. Probá de nuevo", true],
+  error: ["No pudimos conectar Mercado Pago. Probá de nuevo", true],
+};
+// Solo se viaja a Mercado Pago (nunca a otro sitio, aunque la respuesta dijera otra cosa)
+const urlAuthMp = (u) => { try { return /^auth\.mercadopago\.com(\.ar)?$/.test(new URL(u).hostname) ? u : null; } catch { return null; } };
+const SEMANA = [1, 2, 3, 4, 5, 6, 0];
+
+export async function render(root, ctx) {
+  const { config: cfg, mp, mail, hoy } = await api.getConfig();
+  const volvio = new URLSearchParams(location.search).get("mp");
+  if (volvio && MP_AVISOS[volvio]) {
+    toast(...MP_AVISOS[volvio]);
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  const d = structuredClone(cfg);
+
+  // Piezas de formulario atadas a un objeto
+  const campo = (label, input, ayuda) => h("label", { class: "field" }, h("span", { text: label }), input, ayuda ? h("small", { text: ayuda }) : null);
+  const txt = (o, k, extra = {}) => h("input", { value: o[k] ?? "", oninput: (e) => (o[k] = e.target.value), ...extra });
+  const num = (o, k, extra = {}) => h("input", { type: "number", inputmode: "numeric", min: "0", value: o[k] ?? 0, oninput: (e) => (o[k] = Number(e.target.value) || 0), ...extra });
+  const check = (o, k, label, onchange) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!o[k], onchange: (e) => { o[k] = e.target.checked; onchange?.(); } }), label);
+  const diasChecks = (arr, set) => h("div", { class: "chips" }, SEMANA.map((n) => h("label", { class: "check" },
+    h("input", { type: "checkbox", checked: arr().includes(n), onchange: (e) => set(e.target.checked ? [...arr(), n] : arr().filter((x) => x !== n)) }), DN[n])));
+  const quitar = (fn) => h("button", { class: "btn btn--ghost btn--sm", type: "button", "aria-label": "Quitar", text: "×", onclick: fn });
+
+  // ---------- Tienda ----------
+  const estadoTienda = h("b");
+  const pintarEstado = () => (estadoTienda.className = d.abierto ? "badge-on" : "badge-off", estadoTienda.textContent = d.abierto ? "Abierta: está tomando pedidos" : "Cerrada: no entran pedidos por la web");
+  pintarEstado();
+  const seccionTienda = h("section", { class: "card" }, h("h2", { text: "Tu tienda" }),
+    h("div", { class: "tienda-estado" }, estadoTienda, check(d, "abierto", "Tomar pedidos", pintarEstado)),
+    campo("Mensaje cuando está cerrada", txt(d, "avisoCerrado", { maxlength: "160" })),
+    campo("Aviso destacado arriba de la tienda (opcional)", txt(d, "aviso", { maxlength: "200", placeholder: "Ej: ¡Ya podés encargar tu rosca de Pascua!" })),
+    h("div", { class: "form-grid two" },
+      campo("Nombre", txt(d, "salon", { maxlength: "40" })),
+      campo("Tu WhatsApp (con código de país)", txt(d, "waNumber", { inputmode: "numeric", maxlength: "15" }), "Ej: 5491155551234. A este número te escriben los clientes.")));
+
+  // ---------- Días y horarios ----------
+  const franjasBox = h("div", { class: "rows" });
+  const pintarFranjas = () => fill(franjasBox, ...d.franjas.map((f, i) => h("div", { class: "row-edit" },
+    campo("Desde", h("input", { type: "time", value: f.desde, oninput: (e) => (f.desde = e.target.value) })),
+    campo("Hasta", h("input", { type: "time", value: f.hasta, oninput: (e) => (f.hasta = e.target.value) })),
+    campo("Para", h("select", { onchange: (e) => (f.tipo = e.target.value) }, [["ambos", "Retiro y envío"], ["retiro", "Solo retiro"], ["envio", "Solo envío"]].map(([v, t]) => h("option", { value: v, text: t, selected: f.tipo === v })))),
+    campo("Pedidos máx.", num(f, "cupo"), "0 = sin límite"),
+    quitar(() => { d.franjas.splice(i, 1); pintarFranjas(); }),
+    h("div", { class: "wide" }, h("small", { class: "mini", text: "Días (ninguno = todos):" }), diasChecks(() => f.dias, (v) => (f.dias = v)))))
+  );
+  pintarFranjas();
+
+  const cerradosBox = h("div", { class: "chips-fechas" });
+  const pintarCerrados = () => fill(cerradosBox, ...(d.cerrados.length ? d.cerrados.map((c, i) => h("span", {}, `${fechaLarga(c.date)}${c.motivo ? " · " + c.motivo : ""}`,
+    h("button", { type: "button", "aria-label": "Quitar", text: "×", onclick: () => { d.cerrados.splice(i, 1); pintarCerrados(); } }))) : [h("small", { class: "mini", text: "Ninguna" })]));
+  pintarCerrados();
+  const nuevaFecha = h("input", { type: "date", min: hoy });
+  const nuevoMotivo = h("input", { maxlength: "60", placeholder: "Motivo (opcional)" });
+
+  const seccionDias = h("section", { class: "card" }, h("h2", { text: "Días y horarios" }),
+    h("div", { class: "field" }, h("span", { text: "Días que NO entregás" }), diasChecks(() => d.closedDays, (v) => (d.closedDays = v))),
+    h("div", { class: "form-grid two" },
+      campo("Hasta cuántos días adelante se puede pedir", num(d, "daysAhead", { min: "1", max: "90" })),
+      campo("Pedidos máximos por día", num(d, "cupoDia"), "0 = sin límite"),
+      campo("Hora de corte: días antes", num(d.corte, "dias", { max: "14" }), "1 = para mañana se pide hasta hoy"),
+      campo("Hora de corte: hora", h("input", { type: "time", value: d.corte.hora, oninput: (e) => (d.corte.hora = e.target.value) }))),
+    h("h3", { text: "Franjas horarias de retiro y envío" }), franjasBox,
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar franja", onclick: () => { d.franjas.push({ desde: "10:00", hasta: "12:00", tipo: "ambos", cupo: 0, dias: [] }); pintarFranjas(); } })),
+    h("h3", { text: "Fechas puntuales sin entregas (feriados, vacaciones)" }), cerradosBox,
+    h("div", { class: "form-grid two" }, nuevaFecha, nuevoMotivo),
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar fecha", onclick: () => {
+      if (!nuevaFecha.value) return toast("Elegí una fecha", true);
+      if (!d.cerrados.some((c) => c.date === nuevaFecha.value)) d.cerrados.push({ date: nuevaFecha.value, motivo: nuevoMotivo.value });
+      d.cerrados.sort((a, b) => a.date.localeCompare(b.date));
+      nuevaFecha.value = ""; nuevoMotivo.value = "";
+      pintarCerrados();
+    } })));
+
+  // ---------- Retiro y envío ----------
+  const zonasBox = h("div", { class: "rows" });
+  const pintarZonas = () => fill(zonasBox, ...d.envio.zonas.map((z, i) => h("div", { class: "row-edit" },
+    campo("Zona o barrio", txt(z, "n", { maxlength: "40" })),
+    campo("Costo", num(z, "precio", { step: "100" })),
+    campo("Gratis desde", num(z, "gratisDesde", { step: "1000" }), "0 = nunca"),
+    quitar(() => { d.envio.zonas.splice(i, 1); pintarZonas(); }))));
+  pintarZonas();
+  const bloqueEnvio = h("div", {}, h("h3", { text: "Zonas de envío" }), zonasBox,
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar zona", onclick: () => { d.envio.zonas.push({ n: "", precio: 0, gratisDesde: 0 }); pintarZonas(); } })),
+    campo("Aclaración para envíos (opcional)", txt(d.envio, "nota", { maxlength: "160", placeholder: "Ej: Enviamos con moto propia" })));
+  const bloqueRetiro = h("div", {},
+    campo("Dirección de retiro", txt(d.retiro, "direccion", { maxlength: "120" })),
+    campo("Aclaración para retiros (opcional)", txt(d.retiro, "nota", { maxlength: "160", placeholder: "Ej: Tocá timbre 2B" })));
+  const verEntrega = () => { bloqueEnvio.hidden = !d.envio.enabled; bloqueRetiro.hidden = !d.retiro.enabled; };
+  verEntrega();
+  const seccionEntrega = h("section", { class: "card" }, h("h2", { text: "Retiro y envío" }),
+    check(d.retiro, "enabled", "Retiro en el local", verEntrega), bloqueRetiro,
+    check(d.envio, "enabled", "Envío a domicilio", verEntrega), bloqueEnvio);
+
+  // ---------- Cobros ----------
+  const p = d.pago;
+  const ejemplo = h("small", { class: "mini" });
+  const pintarEjemplo = () => (ejemplo.textContent = p.adelanto.modo === "sena"
+    ? `Ej: en un pedido de ${money(20000)} se paga ${money(Math.round((20000 * p.adelanto.percent) / 100))} al pedir y el resto al retirar.`
+    : "Con Mercado Pago o transferencia se paga el total al pedir.");
+  pintarEjemplo();
+  const pct = h("label", { class: "field" }, h("span", { text: "Porcentaje de seña" }), num(p.adelanto, "percent", { min: "5", max: "100", oninput: (e) => { p.adelanto.percent = Number(e.target.value) || 0; pintarEjemplo(); } }));
+  pct.hidden = p.adelanto.modo !== "sena";
+
+  // Mercado Pago: estado de la conexión
+  const botonConectar = (texto) => h("button", { class: "btn btn--sm", type: "button", text: texto, onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const { url } = await api.mpConectar();
+      const destino = urlAuthMp(url);
+      if (!destino) throw new Error("No pudimos abrir Mercado Pago.");
+      location.assign(destino);
+    } catch (x) { toast(x.message, true); e.target.disabled = false; }
+  } });
+  const desconectar = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Desconectar", onclick: async () => {
+    if (!confirm("¿Desconectar Mercado Pago? Los clientes dejan de ver esa forma de pago hasta que vuelvas a conectar.")) return;
+    try { await api.mpDesconectar(); toast("Mercado Pago desconectado"); ctx.refresh(); } catch (e) { toast(e.message, true); }
+  } });
+  let estadoMp;
+  if (mp?.source === "oauth") estadoMp = h("div", {}, h("p", { class: "ok-note", text: `✅ Cuenta de Mercado Pago conectada${mp.userId ? " (usuario " + mp.userId + ")" : ""}. Los pagos entran a esa cuenta y el pedido se confirma solo.` }), desconectar);
+  else if (mp?.source === "token") estadoMp = h("p", { class: "ok-note", text: "✅ Mercado Pago conectado con la clave cargada en Netlify. Los pagos se confirman solos." });
+  else if (mp?.oauth?.available) {
+    estadoMp = h("div", { class: "alert" },
+      h("b", { text: mp.needsReconnect ? "La conexión con Mercado Pago venció" : "Falta conectar tu cuenta de Mercado Pago" }),
+      h("p", { text: "Vas a iniciar sesión en Mercado Pago y autorizar los cobros en tu cuenta. No se comparte tu contraseña." }),
+      botonConectar(mp.needsReconnect ? "Volver a conectar" : "Conectar con Mercado Pago"));
+  } else {
+    estadoMp = h("div", { class: "alert" }, h("b", { text: "Falta conectar Mercado Pago" }),
+      h("p", { text: "En Netlify cargá MP_CLIENT_ID y MP_CLIENT_SECRET (aplicación compartida) o, si es una cuenta propia, MP_ACCESS_TOKEN, y volvé a publicar." }));
+  }
+  const conectada = mp?.source === "oauth";
+  const bloqueMp = h("div", { class: "grupo" }, estadoMp,
+    campo("Minutos que se guarda el pedido mientras se paga", num(p, "holdMinutes", { min: "10", max: "120" }), "Si no paga en ese tiempo, el pedido se cancela solo y el cupo se libera."),
+    conectada ? null : h("p", { class: "sub", text: "Aviso de pagos (webhook), opcional: en Mercado Pago → Tu aplicación → Webhooks, cargá esta dirección y marcá el evento “Pagos”:" }),
+    conectada ? null : h("code", { class: "copy-code", text: mp?.webhookUrl || "" }),
+    mp?.oauth?.available && !conectada ? h("details", {}, h("summary", { text: "Datos para quien administra la aplicación" }),
+      h("p", { text: "Dirección de redirección que debe estar registrada en la aplicación de Mercado Pago:" }),
+      h("code", { class: "copy-code", text: mp.oauth.redirectUri })) : null);
+  const bloqueTransf = h("div", { class: "grupo" },
+    h("div", { class: "form-grid two" },
+      campo("Alias", txt(p.transferencia, "alias", { maxlength: "20", autocapitalize: "off" })),
+      campo("CBU / CVU (opcional)", txt(p.transferencia, "cbu", { maxlength: "22", inputmode: "numeric" })),
+      campo("Titular", txt(p.transferencia, "holder", { maxlength: "60" })),
+      campo("Aclaración (opcional)", txt(p.transferencia, "nota", { maxlength: "160", placeholder: "Ej: Mandá el comprobante por WhatsApp" }))),
+    h("small", { class: "mini", text: "El pedido queda pendiente hasta que vos marques que recibiste la transferencia." }));
+  const bloqueEfectivo = h("div", { class: "grupo" }, campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })));
+  const verPagos = () => { bloqueMp.hidden = !p.mp.enabled; bloqueTransf.hidden = !p.transferencia.enabled; bloqueEfectivo.hidden = !p.efectivo.enabled; };
+  verPagos();
+
+  const seccionCobros = h("section", { class: "card" }, h("h2", { text: "Cobros" }),
+    h("div", { class: "form-grid two" },
+      campo("Al pedir con Mercado Pago o transferencia se paga", h("select", { onchange: (e) => { p.adelanto.modo = e.target.value; pct.hidden = e.target.value !== "sena"; pintarEjemplo(); } },
+        h("option", { value: "total", text: "El total", selected: p.adelanto.modo === "total" }), h("option", { value: "sena", text: "Una seña", selected: p.adelanto.modo === "sena" }))),
+      pct),
+    ejemplo,
+    campo("Compra mínima", num(d, "minimo", { step: "1000" }), "0 = sin mínimo"),
+    h("h3", { text: "Formas de pago" }),
+    check(p.mp, "enabled", "Mercado Pago (se confirma solo)", verPagos), bloqueMp,
+    check(p.transferencia, "enabled", "Transferencia (vos confirmás el pago)", verPagos), bloqueTransf,
+    check(p.efectivo, "enabled", "Pago al retirar o recibir", verPagos), bloqueEfectivo);
+
+  // ---------- Condiciones ----------
+  const seccionPolitica = h("section", { class: "card" }, h("h2", { text: "Condiciones del pedido" }),
+    h("p", { class: "lead", text: "Si escribís algo, el cliente tiene que aceptarlo antes de confirmar. Ideal para dejar claro qué pasa con cancelaciones, cambios o pedidos no retirados." }),
+    h("label", { class: "field" }, h("span", { class: "vh", text: "Condiciones" }),
+      h("textarea", { maxlength: "800", rows: "4", value: d.politica, placeholder: "Ej: Los pedidos se pueden cancelar hasta 48 hs antes. La seña no se devuelve si no retirás el pedido.", oninput: (e) => (d.politica = e.target.value) })));
+
+  // ---------- Aviso diario ----------
+  const r = d.reminders;
+  const probar = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Mandarme un correo de prueba", onclick: async () => {
+    probar.disabled = true;
+    try { const j = await api.recordatorioPrueba(); toast("Te mandamos un correo de prueba a " + j.to); } catch (e) { toast(e.message, true); }
+    probar.disabled = false;
+  } });
+  const bloqueAviso = h("div", {},
+    mail?.configured ? null : h("div", { class: "alert" }, h("b", { text: "Falta la clave de correo" }), h("p", { text: "Para que lleguen los correos, cargá RESEND_API_KEY en Netlify (está explicado en la guía)." })),
+    h("div", { class: "form-grid two" },
+      campo("Correo donde te llega el aviso", txt(r, "email", { type: "email", maxlength: "120", autocomplete: "email" })),
+      campo("A partir de qué hora", h("select", { onchange: (e) => (r.hour = Number(e.target.value)) }, Array.from({ length: 18 }, (_, i) => i + 6).map((n) => h("option", { value: n, text: `${n}:00`, selected: r.hour === n }))))),
+    h("div", { class: "btn-row" }, probar),
+    h("p", { class: "sub", text: "La prueba se envía al correo ya guardado. Con el remitente de prueba de Resend, el aviso solo llega al correo con el que creaste la cuenta de Resend." }));
+  bloqueAviso.hidden = !r.enabled;
+  const seccionAviso = h("section", { class: "card" }, h("h2", { text: "Aviso diario por correo" }),
+    check(r, "enabled", "Recibir cada día un correo con lo que hay que preparar y entregar mañana", () => (bloqueAviso.hidden = !r.enabled)),
+    bloqueAviso);
+
+  const guardar = h("button", { class: "btn btn--primary", type: "button", text: "Guardar cambios", onclick: async () => {
+    guardar.disabled = true;
+    try {
+      await api.putConfig(structuredClone(d));
+      toast("Cambios guardados");
+      ctx.refresh();
+    } catch (e) { toast(e.message, true); }
+    guardar.disabled = false;
+  } });
+
+  fill(root, 
+    h("h1", { text: "Ajustes" }),
+    h("p", { class: "lead", text: "Lo que cambies acá se ve enseguida en tu tienda. Los productos se cargan en la pestaña Productos." }),
+    seccionTienda, seccionDias, seccionEntrega, seccionCobros, seccionPolitica, seccionAviso,
+    h("div", { class: "savebar" }, guardar));
+}

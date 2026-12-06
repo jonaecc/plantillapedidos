@@ -1,0 +1,167 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHandler, MAX_PER_IP_PER_DAY } from "../netlify/lib/handler.mjs";
+import { createOrder, findOrder, loadConfig, loadProducts, readLedger, reserveCapacity } from "../netlify/lib/data.mjs";
+import { normalizeConfig, orderDays, validateOrder } from "../public/shared/rules.mjs";
+import { CONFIG, fakeStores, seed } from "./helpers.mjs";
+
+// Un día que siempre se puede pedir (el último de la ventana) y uno de mitad de la ventana
+const DIAS = orderDays(normalizeConfig(CONFIG).config);
+const FUT = DIAS.at(-1), FUT2 = DIAS.at(-3);
+
+async function setup(cfg = {}, opts = {}) {
+  const stores = fakeStores();
+  await seed(stores, cfg);
+  const h = createHandler(stores, opts);
+  const get = async (qs) => { const r = await h(new Request("http://x/api/pedidos?" + qs)); return { status: r.status, body: await r.json() }; };
+  const post = async (body, ip = String(Math.random())) => {
+    const r = await h(new Request("http://x/api/pedidos", { method: "POST", body: JSON.stringify(body) }), { ip });
+    return { status: r.status, body: await r.json() };
+  };
+  return { stores, h, get, post };
+}
+const pedido = (extra = {}) => ({
+  modo: "retiro", date: FUT, franja: "manana01", name: "Ana Pérez", phone: "2944123456", metodo: "efectivo",
+  items: [{ pid: "pmedia01", qty: 1 }], ...extra,
+});
+const torta = (qty = 1, sabor = "Chocolate") => ({ pid: "ptorta01", qty, opts: [{ g: "Sabor", c: sabor }] });
+
+test("config pública: trae lo necesario y nada privado", async () => {
+  const { get } = await setup({ pago: { ...CONFIG.pago, transferencia: { enabled: true, alias: "mi.negocio.ok", cbu: "0000003100012345678901" } } });
+  const { status, body } = await get("config");
+  assert.equal(status, 200);
+  assert.deepEqual(body.modos, ["retiro", "envio"]);
+  assert.deepEqual(body.metodos, ["transferencia", "efectivo"]);
+  assert.equal(body.productos.length, 4);
+  assert.ok(body.dias.includes(FUT));
+  const txt = JSON.stringify(body);
+  assert.ok(!txt.includes("mi.negocio.ok") && !txt.includes("0000003100012345678901"), "el alias/CBU solo se muestra al pedir");
+  assert.ok(!txt.includes("reminders") && !txt.includes("cupoDia"));
+  assert.equal(typeof body.productos[0].cupo, "boolean"); // el número de cupo no se publica
+});
+
+test("los productos desactivados no aparecen en la tienda", async () => {
+  const { stores, get } = await setup();
+  const list = await loadProducts(stores);
+  list[1].activo = false;
+  await stores.config.setJSON("productos", list);
+  assert.ok(!(await get("config")).body.productos.some((p) => p.id === list[1].id));
+});
+
+test("pedido en efectivo: queda confirmado, con código y link de seguimiento sin datos de otros", async () => {
+  const { post, get } = await setup();
+  const r = await post(pedido({ items: [torta(1, "Frutilla"), { pid: "pmedia01", qty: 2 }], nota: "Sin azúcar impalpable" }));
+  assert.equal(r.status, 201);
+  assert.match(r.body.ref, /^[A-Z2-9]{6}\.[a-z2-9]{16}$/);
+  assert.equal(r.body.pedido.estado, "confirmado");
+  assert.equal(r.body.pedido.total, 34000);
+  assert.equal(r.body.pedido.pago.saldo, 34000);
+  assert.equal(r.body.pay, null);
+  const s = await get("pedido=" + encodeURIComponent(r.body.ref));
+  assert.equal(s.status, 200);
+  assert.equal(s.body.firstName, "Ana");
+  assert.ok(!JSON.stringify(s.body).includes("2944123456"), "no devuelve el teléfono");
+  assert.equal(s.body.retiro.direccion, "Calle Falsa 123");
+  // Con otra clave secreta no se ve
+  const [code] = r.body.ref.split(".");
+  assert.equal((await get("pedido=" + code + ".aaaaaaaaaaaaaaaa")).status, 404);
+  assert.equal((await get("pedido=cualquiera")).status, 404);
+});
+
+test("transferencia: queda pendiente y recién ahí muestra alias y monto", async () => {
+  const { post } = await setup({ pago: { ...CONFIG.pago, adelanto: { modo: "sena", percent: 50 } } });
+  const r = await post(pedido({ metodo: "transferencia", items: [torta(1)] }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.estado, "pendiente");
+  assert.deepEqual(r.body.pedido.transferencia, { amount: 10000, alias: "mi.negocio.ok", cbu: "", holder: "Ana", nota: "" });
+});
+
+test("envío: suma el costo de la zona y guarda la dirección", async () => {
+  const { post, stores } = await setup();
+  const r = await post(pedido({ modo: "envio", zona: "zlejos01", direccion: "Ruta 40 km 3" }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.envio, 4000);
+  assert.equal(r.body.pedido.total, 10000);
+  assert.equal(r.body.pedido.direccion, "Ruta 40 km 3");
+  const found = await findOrder(stores, r.body.ref.split(".")[0]);
+  assert.equal(found.rec.zona.n, "Afueras");
+});
+
+test("cupo por producto: no se vende de más y la disponibilidad se actualiza", async () => {
+  const { post, get } = await setup();
+  assert.equal((await post(pedido({ items: [torta(2)] }))).status, 201);
+  assert.equal((await get("dia=" + FUT)).body.productos.ptorta01, 1);
+  const r = await post(pedido({ items: [torta(2)] }));
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /quedan 1/);
+  assert.equal((await post(pedido({ items: [torta(1)] }))).status, 201);
+  assert.match((await post(pedido({ items: [torta(1)] }))).body.error, /se agotó/);
+  assert.equal((await get("dia=" + FUT2)).body.productos.ptorta01, 3); // otro día, cupo completo
+});
+
+test("cupo por franja y por día", async () => {
+  const { post } = await setup({
+    cupoDia: 3,
+    franjas: [{ id: "manana01", desde: "10:00", hasta: "13:00", cupo: 2 }, { id: "tarde001", desde: "17:00", hasta: "20:00" }],
+  });
+  assert.equal((await post(pedido())).status, 201);
+  assert.equal((await post(pedido())).status, 201);
+  assert.match((await post(pedido())).body.error, /franja/);
+  assert.equal((await post(pedido({ franja: "tarde001" }))).status, 201);
+  assert.match((await post(pedido({ franja: "tarde001" }))).body.error, /lugares/);
+});
+
+test("compras simultáneas: con 3 tortas de cupo y 10 personas a la vez, se venden exactamente 3", async () => {
+  const { post, stores } = await setup();
+  const rs = await Promise.all(Array.from({ length: 10 }, () => post(pedido({ items: [torta(1)] }))));
+  assert.equal(rs.filter((r) => r.status === 201).length, 3);
+  assert.equal(rs.filter((r) => r.status === 409).length, 7);
+  assert.deepEqual((await readLedger(stores, FUT)).productos, { ptorta01: 3 });
+});
+
+test("el libro de cupos resiste escrituras cruzadas (reintenta con etag)", async () => {
+  const stores = fakeStores();
+  await seed(stores, { cupoDia: 50 });
+  const [cfg, products] = [await loadConfig(stores), await loadProducts(stores)];
+  const rs = await Promise.all(Array.from({ length: 30 }, () => reserveCapacity(stores, cfg, products, FUT, { franja: "manana01", units: { pmedia01: 2 } })));
+  assert.ok(rs.every((r) => r.ok));
+  const l = await readLedger(stores, FUT);
+  assert.deepEqual(l, { pedidos: 30, franjas: { manana01: 30 }, productos: { pmedia01: 60 } });
+});
+
+test("los códigos de pedido no se repiten", async () => {
+  const stores = fakeStores();
+  await seed(stores);
+  const [cfg, products] = [await loadConfig(stores), await loadProducts(stores)];
+  const { value } = validateOrder(pedido(), cfg, products);
+  const codes = new Set();
+  for (let i = 0; i < 60; i++) codes.add((await createOrder(stores, cfg, products, value)).rec.code);
+  assert.equal(codes.size, 60);
+});
+
+test("tope diario por dispositivo", async () => {
+  const { post } = await setup();
+  for (let i = 0; i < MAX_PER_IP_PER_DAY; i++) assert.equal((await post(pedido(), "7.7.7.7")).status, 201);
+  const r = await post(pedido(), "7.7.7.7");
+  assert.equal(r.status, 429);
+  assert.equal((await post(pedido(), "8.8.8.8")).status, 201);
+});
+
+test("datos inválidos o enormes se rechazan sin romper", async () => {
+  const { h, post } = await setup();
+  assert.equal((await post({ ...pedido(), website: "http://spam" })).status, 400);
+  const big = await h(new Request("http://x/api/pedidos", { method: "POST", body: "x".repeat(20000) }), { ip: "1" });
+  assert.equal(big.status, 413);
+  const malo = await h(new Request("http://x/api/pedidos", { method: "POST", body: "{no es json" }), { ip: "1" });
+  assert.equal(malo.status, 400);
+  assert.equal((await h(new Request("http://x/api/pedidos", { method: "DELETE" }))).status, 405);
+  assert.equal((await h(new Request("http://x/api/pedidos?dia=hoy"))).status, 400);
+});
+
+test("tienda cerrada: no toma pedidos y lo explica", async () => {
+  const { post, get } = await setup({ abierto: false, avisoCerrado: "Volvemos el lunes" });
+  assert.equal((await get("config")).body.abierto, false);
+  const r = await post(pedido());
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /lunes/);
+});

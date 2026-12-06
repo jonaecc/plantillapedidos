@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{NOMBRE}} · Hacé tu pedido</title>
+<meta name="description" content="{{DESCRIPCION}}">
+<meta name="theme-color" content="{{COLOR_CLARO}}" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="{{COLOR_OSCURO}}" media="(prefers-color-scheme: dark)">
+<meta property="og:title" content="{{NOMBRE}} · Hacé tu pedido">
+<meta property="og:description" content="{{DESCRIPCION}}">
+<meta property="og:type" content="website">
+<link rel="icon" href="{{LOGO}}">
+<link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/tienda.css">
+</head>
+<body>
+<header class="top">
+  <img class="logo" alt="" src="{{LOGO}}" width="64" height="64" fetchpriority="high">
+  <div class="top-txt">
+    <p class="marca">{{NOMBRE}}</p>
+    <p class="lema">{{DESCRIPCION}}</p>
+  </div>
+</header>
+
+<noscript><p class="err center">Necesitás activar JavaScript para hacer un pedido. También podés escribirnos por WhatsApp.</p></noscript>
+
+<main id="app" aria-live="polite">
+  <div class="cargando" id="cargando"><span class="spin" aria-hidden="true"></span> Cargando la tienda…</div>
+</main>
+
+<div class="cartbar" id="cartbar" hidden>
+  <button class="cartbar-btn" id="cartbar-btn" type="button">
+    <span class="cartbar-n" id="cartbar-n">0</span>
+    <span class="cartbar-txt">Ver mi pedido</span>
+    <b id="cartbar-total">$0</b>
+  </button>
+</div>
+
+<script type="module" src="js/tienda.js"></script>
+</body>
+</html>
