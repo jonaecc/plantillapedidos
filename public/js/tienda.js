@@ -347,18 +347,15 @@ function mostrarCheckout() {
     });
     if (cfg.minimo > 0 && sub < cfg.minimo) problemas.push(`La compra mínima es de ${money(cfg.minimo)} (te faltan ${money(cfg.minimo - sub)}).`);
 
-    const cobro = { pago: { adelanto: cfg.adelanto, efectivo: { sena: cfg.efectivoSena } } };
-    const ahora = form.metodo ? upfront(cobro, form.metodo, total) : 0;
+    const ahora = form.metodo ? upfront({ pago: { adelanto: cfg.adelanto } }, form.metodo, total) : 0;
     const metodoBox = h("fieldset", { class: "metodos" }, h("legend", { text: "¿Cómo pagás?" }),
       cfg.metodos.map((m) => {
-        const ad = upfront(cobro, m, total);
+        const ad = upfront({ pago: { adelanto: cfg.adelanto } }, m, total);
         const det = m === "mercadopago"
           ? (ad < total ? `Pagás ahora una seña de ${money(ad)} y el resto al ${st.modo === "envio" ? "recibir" : "retirar"}. Se confirma al instante.` : "Pagás ahora con tarjeta, débito o dinero en cuenta. Se confirma al instante.")
           : m === "transferencia"
             ? (ad < total ? `Transferís una seña de ${money(ad)}. Te mostramos el alias al confirmar.` : "Te mostramos el alias al confirmar. El pedido queda confirmado cuando recibimos la transferencia.")
-            : ad > 0
-              ? `Pagás ahora una seña de ${money(ad)} con Mercado Pago y el resto (${money(total - ad)}) al ${st.modo === "envio" ? "recibir" : "retirar"}.`
-              : `Pagás ${money(total)} al ${st.modo === "envio" ? "recibir" : "retirar"}.`;
+            : `Pagás ${money(total)} al ${st.modo === "envio" ? "recibir" : "retirar"}.`;
         return h("label", { class: "metodo" },
           h("input", { type: "radio", name: "metodo", value: m, checked: form.metodo === m, onchange: () => { form.metodo = m; pintar(); } }),
           h("span", {}, h("b", { text: m === "efectivo" ? cfg.efectivoLabel : METODO_LABEL[m] }), h("small", { text: det })));
@@ -370,7 +367,7 @@ function mostrarCheckout() {
           h("label", { class: "check" }, h("input", { type: "checkbox", checked: form.acepta, onchange: (e) => { form.acepta = e.target.checked; } }), "Leí y acepto las condiciones"))
       : null;
 
-    go.textContent = ahora > 0 && (form.metodo === "mercadopago" || form.metodo === "efectivo") ? `Ir a pagar ${money(ahora)}` : "Confirmar pedido";
+    go.textContent = form.metodo === "mercadopago" && ahora > 0 ? `Ir a pagar ${money(ahora)}` : "Confirmar pedido";
     go.disabled = problemas.length > 0;
 
     fill(caja, 
