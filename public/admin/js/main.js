@@ -44,6 +44,9 @@ async function mostrar() {
     await mod.render(fresh, { refresh: mostrar, arg });
     if (mine !== token) return;
     view.replaceChildren(...fresh.childNodes);
+    // Algunas pantallas (Productos) se vuelven a dibujar solas después de cada acción. Su contenedor quedó vacío
+    // al mover los hijos, así que lo apuntamos a la pantalla real; si ya se abrió otra, no pisa nada.
+    fresh.replaceChildren = (...kids) => { if (mine === token) view.replaceChildren(...kids); };
     document.title = RUTAS.find((r) => r[0] === id)[1] + " · " + (document.querySelector(".brand b")?.textContent || "");
   } catch (e) {
     if (mine !== token) return;

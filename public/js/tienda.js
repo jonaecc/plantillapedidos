@@ -158,7 +158,9 @@ function seccionEntrega() {
 let catalogo = null;
 function pintarCatalogo() {
   if (!catalogo) return;
-  const cats = [...new Set(cfg.productos.map((p) => p.cat))];
+  // Lo que el negocio marcó como «agotado» para el día elegido no se muestra
+  const visibles = cfg.productos.filter((p) => !(st.date && p.agotado.includes(st.date)));
+  const cats = [...new Set(visibles.map((p) => p.cat))];
   const kids = [h("h2", { class: "titulo-cat", text: st.date ? `Productos para el ${fechaLarga(st.date)}` : "Nuestros productos" })];
   if (!st.date) kids.push(h("p", { class: "hint", text: "Elegí arriba el día para ver qué hay disponible." }));
   if (cats.length > 1) {
@@ -167,7 +169,7 @@ function pintarCatalogo() {
   }
   cats.forEach((c, i) => {
     kids.push(h("h3", { class: "cat", id: "cat-" + i, text: c }));
-    kids.push(h("ul", { class: "prods" }, cfg.productos.filter((p) => p.cat === c).map(tarjeta)));
+    kids.push(h("ul", { class: "prods" }, visibles.filter((p) => p.cat === c).map(tarjeta)));
   });
   if (!cfg.productos.length) kids.push(h("p", { class: "aviso", text: "Todavía no hay productos cargados." }));
   fill(catalogo, ...kids);
