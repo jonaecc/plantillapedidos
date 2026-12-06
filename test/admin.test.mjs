@@ -194,6 +194,21 @@ test("productos: crear, editar, agotar por un día, ordenar y borrar", async () 
   assert.equal((await as("POST", "producto-borrar", { body: { id } })).status, 404);
 });
 
+test("productos: descontinuar lo saca de la tienda sin borrarlo, y reactivar lo devuelve", async () => {
+  const { as, stores } = await setup();
+  const pub = createHandler(stores);
+  const enTienda = async () => (await (await pub(new Request("http://x/api/pedidos?config"))).json()).productos.map((p) => p.id);
+  const torta = (await as("GET", "productos")).body.productos.find((p) => p.id === "ptorta01");
+  assert.ok((await enTienda()).includes("ptorta01"));
+  let r = await as("POST", "producto", { body: { ...torta, activo: false } });
+  assert.equal(r.body.producto.activo, false);
+  assert.ok(!(await enTienda()).includes("ptorta01"));
+  assert.ok(r.body.productos.some((p) => p.id === "ptorta01"));
+  r = await as("POST", "producto", { body: { ...r.body.producto, activo: true } });
+  assert.equal(r.body.producto.activo, true);
+  assert.ok((await enTienda()).includes("ptorta01"));
+});
+
 test("fotos: solo imágenes reales y livianas; se sirven públicas y se borran con el producto", async () => {
   const { as, stores } = await setup();
   assert.equal((await as("POST", "foto", { raw: "<script>alert(1)</script>", type: "image/jpeg" })).status, 415);
