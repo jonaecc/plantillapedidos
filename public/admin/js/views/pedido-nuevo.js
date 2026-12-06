@@ -1,11 +1,11 @@
 // Cargar un pedido a mano (lo que entra por WhatsApp, teléfono o en el local).
-import { dowOf, isDateKey, money, shippingCost, todayAR, unitPrice } from "../../../shared/rules.mjs";
+import { dowOf, isDateKey, kmTxt, money, shippingCost, todayAR, tramoPara, unitPrice } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { franjaTxt, h, openDialog, toast, fill } from "../ui.js";
 
 export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
   const activos = productos.filter((p) => p.activo);
-  const d = { modo: cfg.retiro.enabled ? "retiro" : "envio", date, franja: "", zona: "", direccion: "", name: "", phone: "", nota: "", metodo: "efectivo", pagado: "nada", items: [] };
+  const d = { modo: cfg.retiro.enabled ? "retiro" : "envio", date, franja: "", km: "", direccion: "", name: "", phone: "", nota: "", metodo: "efectivo", pagado: "nada", items: [] };
 
   openDialog("Nuevo pedido", (close) => {
     const root = h("div", { class: "dlg-inner" });
@@ -21,7 +21,9 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
         const chosen = p.opciones.map((g) => g.choices.find((c) => c.n === it.sel[g.n])).filter(Boolean);
         return s + unitPrice(p, chosen) * it.qty;
       }, 0);
-      const z = d.modo === "envio" ? cfg.envio.zonas.find((x) => x.id === d.zona) : null;
+      const km = Number(d.km);
+      const t = d.modo === "envio" && d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
+      const z = t ? { precio: t.precio, gratisDesde: cfg.envio.gratisDesde } : null;
       total.textContent = money(sub + shippingCost(z, sub));
     };
     const llenarFranjas = () => {
@@ -29,11 +31,33 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
       if (!fs.some((f) => f.id === d.franja)) d.franja = fs[0]?.id || "";
       fill(franjaSel, ...(fs.length ? fs.map((f) => h("option", { value: f.id, text: franjaTxt(f), selected: f.id === d.franja })) : [h("option", { value: "", text: "Sin horarios ese día" })]));
     };
+    const kmInfo = h("p", { class: "mini" });
     const pintarZona = () => {
-      fill(zonaBox, d.modo !== "envio" ? "" : h("div", { class: "form-grid two" },
-        h("label", { class: "field" }, h("span", { text: "Zona" }), h("select", { onchange: (e) => { d.zona = e.target.value; calcular(); } },
-          h("option", { value: "", text: "Elegí la zona" }), cfg.envio.zonas.map((z) => h("option", { value: z.id, text: `${z.n} (${money(z.precio)})`, selected: z.id === d.zona })))),
-        h("label", { class: "field" }, h("span", { text: "Dirección" }), h("input", { maxlength: "120", value: d.direccion, oninput: (e) => (d.direccion = e.target.value) }))));
+      const km = Number(d.km);
+      const t = d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
+      kmInfo.textContent = d.km === "" ? "Calculá la distancia con la dirección, o escribila vos en km."
+        : t ? `Envío: ${t.precio ? money(t.precio) : "gratis"} (tramo hasta ${kmTxt(t.km)}).` : `Queda más lejos de lo que cubren los tramos (hasta ${kmTxt(cfg.envio.tramos.at(-1)?.km || 0)}).`;
+      calcular();
+    };
+    const kmInput = h("input", { type: "number", step: "0.1", min: "0", inputmode: "decimal", value: d.km, oninput: (e) => { d.km = e.target.value; pintarZona(); } });
+    const btnCalc = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Calcular distancia", onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api.envioCalcular(d.direccion);
+        d.km = String(r.km);
+        kmInput.value = d.km;
+        pintarZona();
+        toast("Ubicamos: " + r.label);
+      } catch (x) { toast(x.message, true); }
+      e.target.disabled = false;
+    } });
+    const pintarZonaBox = () => {
+      fill(zonaBox, d.modo !== "envio" ? "" : h("div", {},
+        h("div", { class: "form-grid two" },
+          h("label", { class: "field" }, h("span", { text: "Dirección" }), h("input", { maxlength: "120", value: d.direccion, placeholder: "Calle, número y localidad", oninput: (e) => (d.direccion = e.target.value) })),
+          h("label", { class: "field" }, h("span", { text: "Distancia (km)" }), kmInput)),
+        h("div", { class: "btn-row" }, btnCalc), kmInfo));
+      pintarZona();
     };
     const pintarItems = () => {
       fill(itemsBox, ...d.items.map((it, idx) => {
@@ -82,12 +106,12 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
     const guardar = h("button", { class: "btn btn--block", type: "button", text: "Guardar pedido", onclick: async () => { guardar.disabled = true; await enviar(); guardar.disabled = false; } });
 
     llenarFranjas();
-    pintarZona();
+    pintarZonaBox();
     pintarItems();
     const modos = [cfg.retiro.enabled && "retiro", cfg.envio.enabled && "envio"].filter(Boolean);
     root.append(
       h("div", { class: "form-grid two" },
-        modos.length > 1 ? h("label", { class: "field" }, h("span", { text: "Entrega" }), h("select", { onchange: (e) => { d.modo = e.target.value; llenarFranjas(); pintarZona(); calcular(); } },
+        modos.length > 1 ? h("label", { class: "field" }, h("span", { text: "Entrega" }), h("select", { onchange: (e) => { d.modo = e.target.value; llenarFranjas(); pintarZonaBox(); calcular(); } },
           modos.map((m) => h("option", { value: m, text: m === "retiro" ? "Retira en el local" : "Envío", selected: d.modo === m })))) : null,
         h("label", { class: "field" }, h("span", { text: "Día" }), h("input", { type: "date", min: todayAR(), value: d.date, onchange: (e) => { d.date = e.target.value; llenarFranjas(); } })),
         h("label", { class: "field" }, h("span", { text: "Horario" }), franjaSel)),

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHandler, MAX_PER_IP_PER_DAY } from "../netlify/lib/handler.mjs";
+import { createHandler, MAX_GEO_PER_IP_PER_DAY, MAX_PER_IP_PER_DAY } from "../netlify/lib/handler.mjs";
 import { createOrder, findOrder, loadConfig, loadProducts, readLedger, reserveCapacity } from "../netlify/lib/data.mjs";
 import { normalizeConfig, orderDays, validateOrder } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed } from "./helpers.mjs";
@@ -76,15 +76,69 @@ test("transferencia: queda pendiente y recién ahí muestra alias y monto", asyn
   assert.deepEqual(r.body.pedido.transferencia, { amount: 10000, alias: "mi.negocio.ok", cbu: "", holder: "Ana", nota: "" });
 });
 
-test("envío: suma el costo de la zona y guarda la dirección", async () => {
-  const { post, stores } = await setup();
-  const r = await post(pedido({ modo: "envio", zona: "zlejos01", direccion: "Ruta 40 km 3" }));
+// Mapa de mentira: tres direcciones a distintas distancias del local (el local está en -41.1335, -71.3103)
+const MAPA = {
+  "Mitre 456": { lat: -41.1435, lng: -71.3103, label: "Mitre 456, Bariloche" }, // ~1,2 km
+  "Ruta 40 km 3": { lat: -41.17, lng: -71.3103, label: "Ruta 40, Bariloche" }, // ~4,1 km
+  "Camino lejano 1": { lat: -41.3, lng: -71.3103, label: "Camino lejano, Bariloche" }, // ~18,6 km
+};
+const geo = async (q) => MAPA[q] || null;
+const envio = (extra = {}) => pedido({ modo: "envio", direccion: "Ruta 40 km 3", ...extra });
+
+test("envío por distancia: el servidor mide los km, cobra el tramo y guarda la dirección", async () => {
+  const { post, stores } = await setup({}, { geo });
+  const r = await post(envio());
   assert.equal(r.status, 201);
   assert.equal(r.body.pedido.envio, 4000);
   assert.equal(r.body.pedido.total, 10000);
   assert.equal(r.body.pedido.direccion, "Ruta 40 km 3");
   const found = await findOrder(stores, r.body.ref.split(".")[0]);
-  assert.equal(found.rec.zona.n, "Afueras");
+  assert.equal(found.rec.zona.n, "4,1 km");
+  assert.equal(found.rec.zona.km, 4.1);
+  const cerca = await post(envio({ direccion: "Mitre 456" }));
+  assert.equal(cerca.body.pedido.envio, 2000);
+});
+
+test("envío por distancia: el cliente no puede mandar su propia distancia ni su zona", async () => {
+  const { post } = await setup({}, { geo });
+  const r = await post(envio({ km: 0.1, zona: "gratis", envio: 0 }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.envio, 4000);
+});
+
+test("envío por distancia: fuera del límite, dirección no encontrada o mapa caído no crean pedido", async () => {
+  const { post, stores } = await setup({}, { geo });
+  let r = await post(envio({ direccion: "Camino lejano 1" }));
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /18,6 km.*hasta 6 km/);
+  r = await post(envio({ direccion: "Calle que no existe 9999" }));
+  assert.equal(r.status, 404);
+  assert.match(r.body.error, /No encontramos esa dirección/);
+  const caido = await setup({}, { geo: async () => { throw new Error("sin servicio"); } });
+  r = await caido.post(envio());
+  assert.equal(r.status, 503);
+  assert.match(r.body.error, /mapa/);
+  assert.deepEqual(await readLedger(stores, FUT), { pedidos: 0, franjas: {}, productos: {} });
+});
+
+test("envío por distancia: la tienda puede consultar el costo antes de pedir", async () => {
+  const { get, h } = await setup({}, { geo });
+  const q = (d) => get("envio=" + encodeURIComponent(d));
+  let r = await q("Mitre 456");
+  assert.deepEqual([r.status, r.body.km, r.body.precio, r.body.fuera, r.body.maxKmTxt], [200, 1.2, 2000, false, "6 km"]);
+  assert.equal(r.body.label, "Mitre 456, Bariloche");
+  r = await q("Camino lejano 1");
+  assert.deepEqual([r.body.fuera, r.body.precio, r.body.km], [true, null, 18.6]);
+  assert.equal((await q("Nada 1")).status, 404);
+  assert.equal((await q("x")).status, 400);
+  // La configuración pública trae los tramos pero no la ubicación del local
+  const cfg = (await get("config")).body;
+  assert.deepEqual(cfg.envio.tramos, [{ km: 3, precio: 2000 }, { km: 6, precio: 4000 }]);
+  assert.equal(cfg.envio.origen, undefined);
+  // Tope diario de consultas al mapa por dispositivo/red
+  let ultimo;
+  for (let i = 0; i <= MAX_GEO_PER_IP_PER_DAY; i++) ultimo = await h(new Request("http://x/api/pedidos?envio=" + encodeURIComponent("Mitre 456")), { ip: "9.9.9.9" });
+  assert.equal(ultimo.status, 429);
 });
 
 test("cupo por producto: no se vende de más y la disponibilidad se actualiza", async () => {

@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -31,10 +31,10 @@ const st = {
   modo: guardado.modo || null,
   date: guardado.date || null,
   franja: guardado.franja || null,
-  zona: guardado.zona || null,
+  calc: guardado.calc || null, // envío calculado: { dir, km, kmTxt, precio, label, fuera, maxKmTxt }
   cart: Array.isArray(guardado.cart) ? guardado.cart : [], // [{ pid, qty, opts:[{g,c}], mensaje }]
 };
-const persist = () => local.set(CART_KEY, { modo: st.modo, date: st.date, franja: st.franja, zona: st.zona, cart: st.cart });
+const persist = () => local.set(CART_KEY, { modo: st.modo, date: st.date, franja: st.franja, calc: st.calc, cart: st.cart });
 
 const prodById = (id) => cfg.productos.find((p) => p.id === id);
 const lineKey = (l) => l.pid + "|" + JSON.stringify(l.opts || []) + "|" + (l.mensaje || "");
@@ -115,7 +115,8 @@ function seccionEntrega() {
     }
     if (st.modo === "retiro" && cfg.retiro.direccion) kids.push(h("p", { class: "info", text: "Retirás en " + cfg.retiro.direccion + (cfg.retiro.nota ? ". " + cfg.retiro.nota : "") }));
     if (st.modo === "envio") {
-      kids.push(h("p", { class: "info", text: "Envíos a: " + cfg.envio.zonas.map((z) => `${z.n} (${z.precio ? money(z.precio) : "gratis"}${z.gratisDesde ? `, gratis desde ${money(z.gratisDesde)}` : ""})`).join(" · ") + (cfg.envio.nota ? ". " + cfg.envio.nota : "") }));
+      const tr = cfg.envio.tramos.map((t) => `hasta ${kmTxt(t.km)}: ${t.precio ? money(t.precio) : "gratis"}`).join(" · ");
+      kids.push(h("p", { class: "info", text: "Envíos según la distancia (" + tr + ")" + (cfg.envio.gratisDesde ? `. Gratis desde ${money(cfg.envio.gratisDesde)}` : "") + (cfg.envio.nota ? ". " + cfg.envio.nota : "") }));
     }
 
     if (st.modo) {
@@ -318,10 +319,36 @@ function mostrarCheckout() {
 
   const volver = () => { history.length > 1 && history.state?.checkout ? history.back() : (mostrarTienda(), history.replaceState(null, "", location.pathname)); };
 
+  const calcOkAhora = () => !!(st.calc && st.calc.dir === form.direccion.trim() && !st.calc.fuera);
+  // Al cambiar la dirección, el envío calculado deja de valer. Se redibuja una sola vez y se devuelve el cursor al campo.
+  const cambioDireccion = (e) => {
+    form.direccion = e.target.value;
+    if (!st.calc) return;
+    st.calc = null;
+    persist();
+    const pos = e.target.selectionStart;
+    pintar();
+    const nuevo = caja.querySelector("[data-dir]");
+    if (nuevo) { nuevo.focus(); nuevo.setSelectionRange(pos, pos); }
+  };
+  const calcularEnvio = async (e) => {
+    err.textContent = "";
+    const dir = form.direccion.trim();
+    if (dir.length < 5) { err.textContent = "Escribí la dirección de entrega (calle, número y localidad)."; return; }
+    e.target.disabled = true;
+    e.target.textContent = "Calculando…";
+    try {
+      const r = await getJSON(API + "?envio=" + encodeURIComponent(dir));
+      st.calc = { dir, km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+      persist();
+    } catch (x) { st.calc = null; err.textContent = x.message; }
+    pintar();
+  };
+
   const pintar = () => {
     const sub = subtotal();
-    const zona = st.modo === "envio" ? cfg.envio.zonas.find((z) => z.id === st.zona) : null;
-    const envio = shippingCost(zona, sub);
+    const calcOk = st.modo === "envio" && st.calc && st.calc.dir === form.direccion.trim() && !st.calc.fuera;
+    const envio = calcOk ? shippingCost({ precio: st.calc.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
     const total = sub + envio;
     const franja = cfg.franjas.find((f) => f.id === st.franja);
     const problemas = [];
@@ -386,12 +413,16 @@ function mostrarCheckout() {
         h("ul", { class: "lineas" }, lineas)),
       st.modo === "envio"
         ? h("section", { class: "card" }, h("h2", { text: "¿A dónde lo llevamos?" }),
-            h("label", { class: "field" }, h("span", { text: "Zona" }),
-              h("select", { onchange: (e) => { st.zona = e.target.value || null; persist(); pintar(); } },
-                h("option", { value: "", text: "Elegí tu zona" }),
-                cfg.envio.zonas.map((z) => h("option", { value: z.id, selected: st.zona === z.id, text: `${z.n} · ${z.precio && !(z.gratisDesde && sub >= z.gratisDesde) ? money(z.precio) : "gratis"}` })))),
             h("label", { class: "field" }, h("span", { text: "Dirección" }),
-              h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: "Calle, número, piso/depto", oninput: (e) => (form.direccion = e.target.value) })))
+              h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: "Calle, número y localidad", "data-dir": "1", oninput: cambioDireccion }),
+              h("small", { text: "Con calle, número y localidad, así calculamos la distancia." })),
+            h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
+            st.calc && st.calc.dir === form.direccion.trim()
+              ? h("p", { class: st.calc.fuera ? "err-txt" : "info", role: "status" },
+                  st.calc.fuera
+                    ? `Tu dirección queda a ${st.calc.kmTxt} y llegamos hasta ${st.calc.maxKmTxt}. Escribinos por WhatsApp y vemos cómo hacerlo.`
+                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. Ubicamos: ${st.calc.label}`)
+              : null)
         : null,
       h("section", { class: "card" }, h("h2", { text: "Tus datos" }),
         h("label", { class: "field" }, h("span", { text: "Nombre y apellido" }), h("input", { value: form.name, maxlength: "60", autocomplete: "name", oninput: (e) => (form.name = e.target.value) })),
@@ -402,7 +433,7 @@ function mostrarCheckout() {
       h("section", { class: "card" }, metodoBox),
       h("section", { class: "card totales" },
         h("p", {}, h("span", { text: "Productos" }), h("span", { text: money(sub) })),
-        st.modo === "envio" ? h("p", {}, h("span", { text: "Envío" }), h("span", { text: zona ? (envio ? money(envio) : "Gratis") : "Elegí la zona" })) : null,
+        st.modo === "envio" ? h("p", {}, h("span", { text: "Envío" }), h("span", { text: calcOk ? (envio ? money(envio) : "Gratis") : "Calculá el envío" })) : null,
         h("p", { class: "total" }, h("span", { text: "Total" }), h("b", { text: money(total) })),
         form.metodo && ahora > 0 && ahora < total ? h("p", { class: "sub" }, h("span", { text: "Pagás ahora" }), h("span", { text: money(ahora) })) : null,
         form.metodo && ahora < total ? h("p", { class: "sub" }, h("span", { text: `Pagás al ${st.modo === "envio" ? "recibir" : "retirar"}` }), h("span", { text: money(total - ahora) })) : null),
@@ -415,7 +446,7 @@ function mostrarCheckout() {
     err.textContent = "";
     if (!form.metodo) { err.textContent = "Elegí cómo pagás."; return; }
     if (cfg.politica && !form.acepta) { err.textContent = "Para seguir, aceptá las condiciones del pedido."; return; }
-    if (st.modo === "envio" && !st.zona) { err.textContent = "Elegí tu zona de envío."; return; }
+    if (st.modo === "envio" && !calcOkAhora()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
     go.disabled = true;
     const prev = go.textContent;
     go.textContent = "Enviando…";
@@ -425,7 +456,7 @@ function mostrarCheckout() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          modo: st.modo, date: st.date, franja: st.franja, zona: st.zona, direccion: form.direccion,
+          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion,
           name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
           website: document.getElementById("website")?.value || "",
           items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),

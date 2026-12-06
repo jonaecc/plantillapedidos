@@ -105,7 +105,8 @@ export const DEFAULT_CONFIG = {
   cupoDia: 0, // pedidos por día (0 = sin límite)
   minimo: 0, // compra mínima en pesos (0 = sin mínimo)
   retiro: { enabled: true, direccion: NEGOCIO.direccionRetiro, nota: "" },
-  envio: { enabled: false, zonas: [], nota: "" },
+  // Envío por distancia: origen = ubicación del local; tramos = hasta cuántos km y cuánto cuesta (el último tramo es el límite)
+  envio: { enabled: false, origen: null, tramos: [], gratisDesde: 0, nota: "" },
   pago: {
     adelanto: { modo: "total", percent: 50 }, // cuánto se paga al pedir con Mercado Pago o transferencia
     mp: { enabled: false },
@@ -158,18 +159,21 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   // Retiro y envío
   const ret = obj(r.retiro), env = obj(r.envio);
   const retiro = { enabled: ret.enabled !== false, direccion: text(ret.direccion ?? d.retiro.direccion, 120), nota: text(ret.nota, 160) };
-  const zonas = [];
-  const zids = new Set();
-  for (const z of Array.isArray(env.zonas) ? env.zonas.slice(0, 20) : []) {
-    const n = text(z?.n, 40);
-    if (n.length < 2) { err("Cada zona de envío necesita un nombre."); continue; }
-    let id = isId(z?.id) ? String(z.id) : randomId("z", 7);
-    while (zids.has(id)) id = randomId("z", 7);
-    zids.add(id);
-    zonas.push({ id, n, precio: int(z?.precio, 0, 10_000_000, 0), gratisDesde: int(z?.gratisDesde, 0, 100_000_000, 0) });
+  const o = obj(env.origen);
+  const lat = Number(o.lat), lng = Number(o.lng), dirOrigen = text(o.direccion, 160);
+  const origen = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && dirOrigen
+    ? { direccion: dirOrigen, lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 } : null;
+  const tramos = [];
+  for (const t of Array.isArray(env.tramos) ? env.tramos.slice(0, 10) : []) {
+    const km = Math.round(Number(t?.km) * 10) / 10;
+    if (!(km > 0 && km <= 300)) { err("Cada tramo de envío necesita una distancia en km (más de 0)."); continue; }
+    if (tramos.some((x) => x.km === km)) { err("Hay dos tramos de envío con la misma distancia."); continue; }
+    tramos.push({ km, precio: int(t?.precio, 0, 10_000_000, 0) });
   }
-  const envio = { enabled: env.enabled === true, zonas, nota: text(env.nota, 160) };
-  if (envio.enabled && !zonas.length) { err("Para ofrecer envío cargá al menos una zona."); envio.enabled = false; }
+  tramos.sort((a, b) => a.km - b.km);
+  const envio = { enabled: env.enabled === true, origen, tramos, gratisDesde: int(env.gratisDesde, 0, 100_000_000, 0), nota: text(env.nota, 160) };
+  if (envio.enabled && !origen) { err("Para ofrecer envío, ubicá la dirección de tu local en el mapa."); envio.enabled = false; }
+  if (envio.enabled && !tramos.length) { err("Para ofrecer envío cargá al menos un tramo de distancia."); envio.enabled = false; }
   if (!retiro.enabled && !envio.enabled) { err("Activá el retiro, el envío o los dos."); retiro.enabled = true; }
   if (retiro.enabled && retiro.direccion.length < 3) err("Cargá la dirección de retiro.");
 
@@ -368,6 +372,17 @@ export function unitPrice(p, chosen) {
   return Math.max(0, price);
 }
 
+// ---------- Envío por distancia (en línea recta desde el local) ----------
+export const kmTxt = (km) => String(km).replace(".", ",") + " km";
+export function distanciaKm(a, b) {
+  const rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.ceil(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
+}
+export const tramoPara = (envio, km) => envio.tramos.find((t) => km <= t.km) || null;
+export const envioMaxKm = (envio) => envio.tramos.at(-1)?.km ?? 0;
+
 export function shippingCost(zona, subtotal) {
   if (!zona) return 0;
   if (zona.gratisDesde > 0 && subtotal >= zona.gratisDesde) return 0;
@@ -400,7 +415,7 @@ export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.
 // ============================================================================
 //  Validación de un pedido (el servidor es la autoridad; el navegador solo avisa rápido)
 // ============================================================================
-export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false } = {}) {
+export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false, km = null } = {}) {
   if (!b || typeof b !== "object" || Array.isArray(b)) return { error: "Datos inválidos." };
   if (b.website) return { error: "Datos inválidos." }; // campo trampa anti-bots
   if (!cfg.abierto && !manual) return { error: cfg.avisoCerrado };
@@ -449,11 +464,13 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
 
   let zona = null, direccion = "";
   if (modo === "envio") {
-    const z = cfg.envio.zonas.find((x) => x.id === b.zona);
-    if (!z) return { error: "Elegí tu zona de envío." };
-    zona = { id: z.id, n: z.n, precio: z.precio, gratisDesde: z.gratisDesde };
     direccion = text(b.direccion, 120);
     if (direccion.length < 5) return { error: "Escribí la dirección de entrega (calle, número y piso/depto si corresponde)." };
+    // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
+    if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
+    const t = tramoPara(cfg.envio, km);
+    if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
+    zona = { id: "km", n: kmTxt(km), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
   }
   const envio = shippingCost(zona, subtotal);
 
@@ -471,7 +488,7 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
     value: {
       date, modo,
       franja: { id: franja.id, desde: franja.desde, hasta: franja.hasta },
-      zona: zona && { id: zona.id, n: zona.n }, direccion,
+      zona: zona && { id: zona.id, n: zona.n, km: zona.km }, direccion,
       name, phone, nota: longText(b.nota, 300),
       items, subtotal, envio, total,
       metodo: manual ? (["mercadopago", "transferencia", "efectivo"].includes(metodo) ? metodo : "efectivo") : metodo,
