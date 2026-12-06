@@ -53,7 +53,8 @@ export const CONFIG = {
   ],
   cupoDia: 0,
   retiro: { enabled: true, direccion: "Calle Falsa 123", nota: "" },
-  envio: { enabled: true, zonas: [{ id: "zcentro1", n: "Centro", precio: 2000, gratisDesde: 30000 }, { id: "zlejos01", n: "Afueras", precio: 4000, gratisDesde: 0 }], nota: "" },
+  // Local en San Carlos de Bariloche; hasta 3 km $2.000, hasta 6 km $4.000 (más lejos no se envía); gratis desde $30.000
+  envio: { enabled: true, origen: { direccion: "Mitre 100, Bariloche", lat: -41.1335, lng: -71.3103 }, tramos: [{ km: 3, precio: 2000 }, { km: 6, precio: 4000 }], gratisDesde: 30000, nota: "" },
   pago: {
     adelanto: { modo: "total", percent: 50 },
     mp: { enabled: false },

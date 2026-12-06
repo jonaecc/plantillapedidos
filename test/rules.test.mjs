@@ -27,7 +27,8 @@ test("la configuración por defecto es válida y se normaliza sin errores", () =
 test("normalizeConfig estricto: detecta datos que romperían la tienda", () => {
   const errs = (extra) => normalizeConfig({ ...structuredClone(CONFIG), ...extra }, { strict: true, now: NOW }).errors;
   assert.match(errs({ franjas: [{ desde: "13:00", hasta: "10:00" }] }).join(), /franja/);
-  assert.match(errs({ envio: { enabled: true, zonas: [] } }).join(), /zona/);
+  assert.match(errs({ envio: { ...CONFIG.envio, tramos: [] } }).join(), /tramo/);
+  assert.match(errs({ envio: { ...CONFIG.envio, origen: null } }).join(), /ubicá la dirección de tu local/);
   assert.match(errs({ retiro: { enabled: false }, envio: { enabled: false } }).join(), /retiro, el envío/);
   assert.match(errs({ pago: { mp: { enabled: false }, transferencia: { enabled: false }, efectivo: { enabled: false } } }).join(), /forma de pago/);
   assert.match(errs({ pago: { ...CONFIG.pago, transferencia: { enabled: true, alias: "a b" } } }).join(), /alias/);
@@ -102,9 +103,9 @@ test("productBlock: días, temporada, agotado y anticipación propia", () => {
 // ---------- Validación de pedidos ----------
 test("validateOrder: calcula precios en el servidor (opciones, envío) e ignora lo que mande el navegador", () => {
   const { value, error } = val(base({
-    modo: "envio", zona: "zcentro1", direccion: "Mitre 456", total: 1, price: 1,
+    modo: "envio", direccion: "Mitre 456", total: 1, price: 1, km: 0.1,
     items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Frutilla" }], mensaje: "Feliz cumple <Juli>", unit: 1 }, { pid: "pmedia01", qty: 1 }],
-  }));
+  }), { km: 2.5 });
   assert.equal(error, undefined);
   assert.equal(value.items[0].unit, 22000);
   assert.equal(value.items[0].mensaje, "Feliz cumple Juli");
@@ -113,7 +114,7 @@ test("validateOrder: calcula precios en el servidor (opciones, envío) e ignora 
   assert.equal(value.total, 30000);
   assert.deepEqual(value.units, { ptorta01: 1, pmedia01: 1 });
   // Envío gratis desde $30.000
-  const g = val(base({ modo: "envio", zona: "zcentro1", direccion: "Mitre 456", items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] }));
+  const g = val(base({ modo: "envio", direccion: "Mitre 456", items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] }), { km: 2.5 });
   assert.equal(g.value.envio, 0);
 });
 
@@ -131,8 +132,10 @@ test("validateOrder: rechaza pedidos incompletos o inválidos con mensajes claro
   assert.match(e(base({ items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }, { pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Frutilla" }] }] })), /hasta 2/);
   assert.match(e(base({ items: [{ pid: "pespec01", qty: 1 }] })), /anticipación/);
   assert.match(e(base({ items: [{ pid: "psabad01", qty: 1 }] })), /ese día/);
-  assert.match(e(base({ modo: "envio" })), /zona/);
-  assert.match(e(base({ modo: "envio", zona: "zcentro1", direccion: "x" })), /dirección/);
+  assert.match(e(base({ modo: "envio" })), /dirección/);
+  assert.match(e(base({ modo: "envio", direccion: "x" }), { km: 2 }), /dirección/);
+  assert.match(e(base({ modo: "envio", direccion: "Mitre 456" })), /calcular la distancia/);
+  assert.match(e(base({ modo: "envio", direccion: "Mitre 456" }), { km: 9.5 }), /9,5 km.*hasta 6 km/);
   assert.match(e(base({ name: "A" })), /nombre/);
   assert.match(e(base({ phone: "123" })), /WhatsApp/);
   assert.match(e(base({ metodo: "mercadopago" })), /forma de pago/); // Mercado Pago no está activado

@@ -12,10 +12,10 @@ const DIAS = orderDays(normalizeConfig(CONFIG).config);
 const FUT = DIAS.at(-1), FUT2 = DIAS.at(-2);
 const HOY = todayAR();
 
-async function setup({ token = PASS, cfg = {}, mailer = null } = {}) {
+async function setup({ token = PASS, cfg = {}, mailer = null, geo = null } = {}) {
   const stores = fakeStores();
   await seed(stores, cfg);
-  const admin = createAdminHandler(stores, { adminToken: token, mailer });
+  const admin = createAdminHandler(stores, { adminToken: token, mailer, geo });
   const pub = createHandler(stores);
   const call = async (method, route, { body, cookie, ip = "1.1.1.1", csrf = true, raw, type } = {}) => {
     const r = await admin(new Request("http://x/api/admin/" + route, {
@@ -158,6 +158,43 @@ test("pedido manual: para hoy, con pago registrado y avisando si supera el cupo"
   assert.equal(sin.body.puedeForzar, true);
   assert.equal((await as("POST", "pedido-nuevo", { body: { ...base, forzar: true } })).status, 201);
   assert.equal((await readLedger(stores, HOY)).productos.ptorta01, 4);
+});
+
+test("envío por distancia en el panel: ubica el local, mide un pedido a mano y lo carga con el tramo", async () => {
+  const MAPA = {
+    "Belgrano 10, Bariloche": { lat: -41.1335, lng: -71.3103, label: "Belgrano 10, Bariloche, Río Negro" },
+    "Mitre 456": { lat: -41.1435, lng: -71.3103, label: "Mitre 456, Bariloche" },
+    "Camino lejano 1": { lat: -41.3, lng: -71.3103, label: "Camino lejano, Bariloche" },
+  };
+  const { as } = await setup({ geo: async (q) => MAPA[q] || null });
+  const loc = await as("POST", "geocodificar", { body: { direccion: "Belgrano 10, Bariloche" } });
+  assert.deepEqual([loc.status, loc.body.lat, loc.body.lng], [200, -41.1335, -71.3103]);
+  assert.equal((await as("POST", "geocodificar", { body: { direccion: "Nada 123" } })).status, 404);
+  assert.equal((await as("POST", "geocodificar", { body: { direccion: "x" } })).status, 400);
+  const cerca = (await as("POST", "envio-calcular", { body: { direccion: "Mitre 456" } })).body;
+  assert.deepEqual([cerca.km, cerca.precio, cerca.fuera], [1.2, 2000, false]);
+  const lejos = (await as("POST", "envio-calcular", { body: { direccion: "Camino lejano 1" } })).body;
+  assert.deepEqual([lejos.fuera, lejos.precio], [true, null]);
+  const base = { modo: "envio", date: FUT, franja: "manana01", name: "Luis", phone: "1155551234", metodo: "efectivo", items: [{ pid: "pmedia01", qty: 1 }], direccion: "Mitre 456" };
+  const r = await as("POST", "pedido-nuevo", { body: { ...base, km: cerca.km } });
+  assert.equal(r.status, 201, r.body.error);
+  assert.deepEqual([r.body.pedido.envio, r.body.pedido.zona.n], [2000, "1,2 km"]);
+  assert.match((await as("POST", "pedido-nuevo", { body: base })).body.error, /distancia/);
+  assert.match((await as("POST", "pedido-nuevo", { body: { ...base, km: lejos.km } })).body.error, /hasta 6 km/);
+});
+
+test("configuración de envío: ubica el local, ordena los tramos y rechaza tramos repetidos", async () => {
+  const { as } = await setup();
+  const cur = (await as("GET", "config")).body.config;
+  let r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, tramos: [{ km: 6, precio: 4500 }, { km: 3, precio: 2500 }] } } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.config.envio.tramos, [{ km: 3, precio: 2500 }, { km: 6, precio: 4500 }]);
+  r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, tramos: [{ km: 3, precio: 2500 }, { km: 3, precio: 3000 }] } } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /misma distancia/);
+  r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, origen: null } } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /ubicá la dirección de tu local/);
 });
 
 test("avisos de WhatsApp y nota interna quedan guardados", async () => {
