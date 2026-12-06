@@ -41,7 +41,6 @@ export function publicConfig(cfg, products, mp, now = new Date()) {
     metodos: metodosActivos(cfg, !!mp?.configured),
     adelanto: cfg.pago.adelanto,
     efectivoLabel: cfg.pago.efectivo.label,
-    efectivoSena: cfg.pago.efectivo.sena,
     holdMinutes: cfg.pago.holdMinutes,
     minimo: cfg.minimo,
     politica: cfg.politica,

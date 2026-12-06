@@ -1,5 +1,5 @@
 // Ajustes: tienda abierta/cerrada, días y horarios, retiro y envío, cobros, condiciones y aviso diario.
-import { money, upfront } from "../../../shared/rules.mjs";
+import { money } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { DN, fechaLarga, h, toast, fill } from "../ui.js";
 
@@ -174,20 +174,7 @@ export async function render(root, ctx) {
       campo("Titular", txt(p.transferencia, "holder", { maxlength: "60" })),
       campo("Aclaración (opcional)", txt(p.transferencia, "nota", { maxlength: "160", placeholder: "Ej: Mandá el comprobante por WhatsApp" }))),
     h("small", { class: "mini", text: "El pedido queda pendiente hasta que vos marques que recibiste la transferencia." }));
-  // Seña obligatoria para quien elige pagar al retirar (se cobra por Mercado Pago)
-  const sena = p.efectivo.sena;
-  const ejemploSena = h("p", { class: "mini" });
-  const pintarEjemploSena = () => (ejemploSena.textContent = `Ej: en un pedido de ${money(20000)} el cliente paga ${money(upfront({ pago: { efectivo: { sena: { enabled: true, percent: sena.percent } } } }, "efectivo", 20000))} con Mercado Pago al pedir y el resto al retirar.`);
-  pintarEjemploSena();
-  const bloqueSena = h("div", {},
-    h("label", { class: "field" }, h("span", { text: "Porcentaje de seña" }), num(sena, "percent", { min: "5", max: "100", oninput: (e) => { sena.percent = Number(e.target.value) || 0; pintarEjemploSena(); } })),
-    ejemploSena,
-    h("p", { class: "mini", text: "Necesita Mercado Pago activado y conectado. Si se desconecta, «pagar al retirar» deja de mostrarse hasta que lo vuelvas a conectar." }));
-  bloqueSena.hidden = !sena.enabled;
-  const bloqueEfectivo = h("div", { class: "grupo" },
-    campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })),
-    check(sena, "enabled", "Exigir una seña con Mercado Pago para encargar", () => (bloqueSena.hidden = !sena.enabled)),
-    bloqueSena);
+  const bloqueEfectivo = h("div", { class: "grupo" }, campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })));
   const verPagos = () => { bloqueMp.hidden = !p.mp.enabled; bloqueTransf.hidden = !p.transferencia.enabled; bloqueEfectivo.hidden = !p.efectivo.enabled; };
   verPagos();
 

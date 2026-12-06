@@ -111,8 +111,7 @@ export const DEFAULT_CONFIG = {
     adelanto: { modo: "total", percent: 50 }, // cuánto se paga al pedir con Mercado Pago o transferencia
     mp: { enabled: false },
     transferencia: { enabled: false, alias: "", cbu: "", holder: "", nota: "" },
-    // sena: si está activa, quien elige pagar al retirar o recibir igual paga ese porcentaje por Mercado Pago al pedir
-    efectivo: { enabled: true, label: "Pago al retirar o recibir", sena: { enabled: false, percent: 30 } },
+    efectivo: { enabled: true, label: "Pago al retirar o recibir" },
     holdMinutes: 30, // minutos que se guarda el cupo mientras se paga con Mercado Pago
   },
   politica: "",
@@ -184,11 +183,7 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
     adelanto: { modo: ad.modo === "sena" ? "sena" : "total", percent: int(ad.percent, 5, 100, d.pago.adelanto.percent) },
     mp: { enabled: mp.enabled === true },
     transferencia: { enabled: tr.enabled === true, alias, cbu, holder: text(tr.holder, 60), nota: text(tr.nota, 160) },
-    efectivo: {
-      enabled: r.pago ? ef.enabled === true : d.pago.efectivo.enabled,
-      label: text(ef.label, 40) || d.pago.efectivo.label,
-      sena: { enabled: obj(ef.sena).enabled === true, percent: int(obj(ef.sena).percent, 5, 100, d.pago.efectivo.sena.percent) },
-    },
+    efectivo: { enabled: r.pago ? ef.enabled === true : d.pago.efectivo.enabled, label: text(ef.label, 40) || d.pago.efectivo.label },
     holdMinutes: int(p.holdMinutes, 10, 120, d.pago.holdMinutes),
   };
   if (alias && !/^[A-Za-z0-9._-]{6,20}$/.test(alias)) { err("El alias debe tener entre 6 y 20 caracteres (letras, números, punto o guion)."); pago.transferencia.alias = ""; }
@@ -196,10 +191,6 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   if (pago.transferencia.enabled && !pago.transferencia.alias && !pago.transferencia.cbu) {
     err("Para cobrar por transferencia cargá un alias o un CBU.");
     pago.transferencia.enabled = false;
-  }
-  if (pago.efectivo.sena.enabled && !pago.mp.enabled) {
-    err("Para pedir seña al pagar al retirar, activá primero Mercado Pago.");
-    pago.efectivo.sena.enabled = false;
   }
   if (!pago.mp.enabled && !pago.transferencia.enabled && !pago.efectivo.enabled) {
     err("Activá al menos una forma de pago.");
@@ -390,25 +381,17 @@ export function shippingCost(zona, subtotal) {
 }
 
 // Cuánto se cobra al hacer el pedido según el medio de pago
-const porcentaje = (total, percent) => Math.min(total, Math.max(100, Math.round((total * percent) / 100 / 100) * 100));
 export function upfront(cfg, metodo, total) {
-  if (!(total > 0)) return 0;
-  if (metodo === "efectivo") {
-    // Pagar al retirar puede exigir una seña (que se cobra por Mercado Pago)
-    const sena = cfg.pago.efectivo?.sena;
-    return sena?.enabled ? porcentaje(total, sena.percent) : 0;
-  }
+  if (metodo === "efectivo" || !(total > 0)) return 0;
   if (cfg.pago.adelanto.modo === "total") return total;
-  return porcentaje(total, cfg.pago.adelanto.percent);
+  const raw = (total * cfg.pago.adelanto.percent) / 100;
+  return Math.min(total, Math.max(100, Math.round(raw / 100) * 100));
 }
 
 // Medios de pago que ve el cliente (Mercado Pago solo si además está conectado)
-// Si pagar al retirar exige seña y Mercado Pago no está listo para cobrarla, esa opción no se ofrece
 export const metodosActivos = (cfg, mpReady = true) =>
   ["mercadopago", "transferencia", "efectivo"].filter((m) =>
-    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady
-      : m === "transferencia" ? cfg.pago.transferencia.enabled
-      : cfg.pago.efectivo.enabled && (!cfg.pago.efectivo.sena.enabled || (cfg.pago.mp.enabled && mpReady))
+    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady : m === "transferencia" ? cfg.pago.transferencia.enabled : cfg.pago.efectivo.enabled
   );
 export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.enabled && "envio"].filter(Boolean);
 
