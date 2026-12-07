@@ -1,12 +1,17 @@
 // API pública: /api/pedidos  (la tienda). Nunca devuelve datos de otros clientes.
 import { createHash } from "node:crypto";
-import { isDateKey, metodosActivos, modosActivos, orderDays, remaining, todayAR, validateOrder } from "../../public/shared/rules.mjs";
+import {
+  distanciaKm, envioMaxKm, isDateKey, kmTxt, metodosActivos, modosActivos, orderDays, remaining, text, todayAR, tramoPara, validateOrder,
+} from "../../public/shared/rules.mjs";
 import { json, readJson } from "./http.mjs";
 import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger, tokenOk } from "./data.mjs";
+import { buscarDireccionGuardada } from "./geo.mjs";
 import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
 
 // Máximo de pedidos por dispositivo/red en un mismo día (frena a quien quiera llenar los cupos con pedidos falsos)
 export const MAX_PER_IP_PER_DAY = 5;
+// Consultas al mapa por dispositivo/red y por día (cuidan el servicio gratuito de mapas)
+export const MAX_GEO_PER_IP_PER_DAY = 40;
 
 // Lo que ve el cliente de cada producto (sin datos internos)
 export const publicProduct = (p) => ({
@@ -32,11 +37,10 @@ export function publicConfig(cfg, products, mp, now = new Date()) {
     franjas: cfg.franjas.map(({ id, desde, hasta, tipo, dias }) => ({ id, desde, hasta, tipo, dias })),
     modos: modosActivos(cfg),
     retiro: cfg.retiro,
-    envio: { enabled: cfg.envio.enabled, zonas: cfg.envio.zonas, nota: cfg.envio.nota },
+    envio: { enabled: cfg.envio.enabled, tramos: cfg.envio.tramos, gratisDesde: cfg.envio.gratisDesde, nota: cfg.envio.nota },
     metodos: metodosActivos(cfg, !!mp?.configured),
     adelanto: cfg.pago.adelanto,
     efectivoLabel: cfg.pago.efectivo.label,
-    efectivoSena: cfg.pago.efectivo.sena,
     holdMinutes: cfg.pago.holdMinutes,
     minimo: cfg.minimo,
     politica: cfg.politica,
@@ -77,8 +81,27 @@ export function publicOrder(found, cfg, now = Date.now()) {
   };
 }
 
-export function createHandler(stores, { mp = null, siteUrl = "" } = {}) {
+export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = {}) {
   const { pedidos, limites } = stores;
+  const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
+
+  // Distancia en km desde el local hasta la dirección escrita por el cliente
+  const medirEnvio = async (cfg, direccion) => {
+    if (!cfg.envio.enabled || !cfg.envio.origen) return { error: "Por ahora no hacemos envíos.", status: 400 };
+    let g;
+    try { g = await ubicar(direccion, cfg.envio.origen); } catch { return { error: "No pudimos consultar el mapa en este momento. Probá de nuevo en un minuto.", status: 503 }; }
+    if (!g) return { error: "No encontramos esa dirección en el mapa. Probá con calle, número y localidad.", status: 404 };
+    return { km: distanciaKm(cfg.envio.origen, g), label: g.label };
+  };
+  // Tope diario de consultas al mapa por dispositivo/red (no se guarda la IP, solo un hash)
+  const topeMapa = async (ip, now) => {
+    if (!ip) return false;
+    const key = "geo_" + todayAR(now) + "_" + createHash("sha256").update(String(ip)).digest("hex").slice(0, 32);
+    const usados = Number(await limites.get(key, { type: "json" })) || 0;
+    if (usados >= MAX_GEO_PER_IP_PER_DAY) return true;
+    await limites.setJSON(key, usados + 1);
+    return false;
+  };
 
   return async (req, context = {}) => {
     const url = new URL(req.url);
@@ -106,6 +129,17 @@ export function createHandler(stores, { mp = null, siteUrl = "" } = {}) {
         return json(publicOrder(found, cfg));
       }
 
+      // Cuánto cuesta el envío a una dirección (la tienda lo muestra antes de confirmar; al pedir se vuelve a calcular)
+      if (url.searchParams.has("envio")) {
+        const direccion = text(url.searchParams.get("envio"), 120);
+        if (direccion.length < 5) return json({ error: "Escribí la dirección de entrega (calle, número y localidad)." }, 400);
+        if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
+        const r = await medirEnvio(cfg, direccion);
+        if (r.error) return json({ error: r.error }, r.status);
+        const t = tramoPara(cfg.envio, r.km);
+        return json({ km: r.km, kmTxt: kmTxt(r.km), label: r.label, fuera: !t, maxKm: envioMaxKm(cfg.envio), maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
+      }
+
       const products = await loadProducts(stores);
       if (url.searchParams.has("config")) return json(publicConfig(cfg, products, mp, now));
 
@@ -123,7 +157,17 @@ export function createHandler(stores, { mp = null, siteUrl = "" } = {}) {
       const { body, error: bad } = await readJson(req, 16000);
       if (bad) return bad;
       const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
-      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured });
+      let km = null;
+      if (body?.modo === "envio" && cfg.envio.enabled) {
+        const direccion = text(body.direccion, 120);
+        if (direccion.length >= 5) {
+          if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
+          const r = await medirEnvio(cfg, direccion);
+          if (r.error) return json({ error: r.error }, r.status);
+          km = r.km;
+        }
+      }
+      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km });
       if (error) return json({ error }, 400);
 
       // Tope diario por dispositivo/red (no se guarda la IP, solo un hash)

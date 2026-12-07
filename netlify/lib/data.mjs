@@ -84,8 +84,6 @@ export const releaseCapacity = (stores, date, need) => updateLedger(stores, date
 // ---------- Pedidos ----------
 export function buildOrder(value, cfg, { code, token, source = "web", now = Date.now(), pagado = 0 }) {
   const adelanto = source === "web" ? upfront(cfg, value.metodo, value.total) : 0;
-  // Pagar al retirar con seña obligatoria: la seña se cobra por Mercado Pago, así que el pedido sigue ese mismo camino
-  const metodo = value.metodo === "efectivo" && adelanto > 0 ? "mercadopago" : value.metodo;
   const pagadoOk = Math.max(0, Math.min(value.total, Math.round(Number(pagado) || 0)));
   return {
     code, token, created: now, source,
@@ -94,7 +92,7 @@ export function buildOrder(value, cfg, { code, token, source = "web", now = Date
     items: value.items, units: value.units, subtotal: value.subtotal, envio: value.envio, total: value.total,
     // Efectivo (o carga manual): confirmado de entrada. Mercado Pago / transferencia: pendiente hasta que se acredite el pago.
     status: adelanto > 0 ? "pendiente" : "confirmado",
-    pago: { metodo, adelanto, pagado: pagadoOk, paid: adelanto === 0, paidAt: pagadoOk ? now : null, paymentId: null, review: null, holdUntil: null, payUrl: null },
+    pago: { metodo: value.metodo, adelanto, pagado: pagadoOk, paid: adelanto === 0, paidAt: pagadoOk ? now : null, paymentId: null, review: null, holdUntil: null, payUrl: null },
     notaInterna: "",
     avisos: {},
   };

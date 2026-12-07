@@ -105,13 +105,13 @@ export const DEFAULT_CONFIG = {
   cupoDia: 0, // pedidos por día (0 = sin límite)
   minimo: 0, // compra mínima en pesos (0 = sin mínimo)
   retiro: { enabled: true, direccion: NEGOCIO.direccionRetiro, nota: "" },
-  envio: { enabled: false, zonas: [], nota: "" },
+  // Envío por distancia: origen = ubicación del local; tramos = hasta cuántos km y cuánto cuesta (el último tramo es el límite)
+  envio: { enabled: false, origen: null, tramos: [], gratisDesde: 0, nota: "" },
   pago: {
     adelanto: { modo: "total", percent: 50 }, // cuánto se paga al pedir con Mercado Pago o transferencia
     mp: { enabled: false },
     transferencia: { enabled: false, alias: "", cbu: "", holder: "", nota: "" },
-    // sena: si está activa, quien elige pagar al retirar o recibir igual paga ese porcentaje por Mercado Pago al pedir
-    efectivo: { enabled: true, label: "Pago al retirar o recibir", sena: { enabled: false, percent: 30 } },
+    efectivo: { enabled: true, label: "Pago al retirar o recibir" },
     holdMinutes: 30, // minutos que se guarda el cupo mientras se paga con Mercado Pago
   },
   politica: "",
@@ -158,18 +158,21 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   // Retiro y envío
   const ret = obj(r.retiro), env = obj(r.envio);
   const retiro = { enabled: ret.enabled !== false, direccion: text(ret.direccion ?? d.retiro.direccion, 120), nota: text(ret.nota, 160) };
-  const zonas = [];
-  const zids = new Set();
-  for (const z of Array.isArray(env.zonas) ? env.zonas.slice(0, 20) : []) {
-    const n = text(z?.n, 40);
-    if (n.length < 2) { err("Cada zona de envío necesita un nombre."); continue; }
-    let id = isId(z?.id) ? String(z.id) : randomId("z", 7);
-    while (zids.has(id)) id = randomId("z", 7);
-    zids.add(id);
-    zonas.push({ id, n, precio: int(z?.precio, 0, 10_000_000, 0), gratisDesde: int(z?.gratisDesde, 0, 100_000_000, 0) });
+  const o = obj(env.origen);
+  const lat = Number(o.lat), lng = Number(o.lng), dirOrigen = text(o.direccion, 160);
+  const origen = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && dirOrigen
+    ? { direccion: dirOrigen, lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 } : null;
+  const tramos = [];
+  for (const t of Array.isArray(env.tramos) ? env.tramos.slice(0, 10) : []) {
+    const km = Math.round(Number(t?.km) * 10) / 10;
+    if (!(km > 0 && km <= 300)) { err("Cada tramo de envío necesita una distancia en km (más de 0)."); continue; }
+    if (tramos.some((x) => x.km === km)) { err("Hay dos tramos de envío con la misma distancia."); continue; }
+    tramos.push({ km, precio: int(t?.precio, 0, 10_000_000, 0) });
   }
-  const envio = { enabled: env.enabled === true, zonas, nota: text(env.nota, 160) };
-  if (envio.enabled && !zonas.length) { err("Para ofrecer envío cargá al menos una zona."); envio.enabled = false; }
+  tramos.sort((a, b) => a.km - b.km);
+  const envio = { enabled: env.enabled === true, origen, tramos, gratisDesde: int(env.gratisDesde, 0, 100_000_000, 0), nota: text(env.nota, 160) };
+  if (envio.enabled && !origen) { err("Para ofrecer envío, ubicá la dirección de tu local en el mapa."); envio.enabled = false; }
+  if (envio.enabled && !tramos.length) { err("Para ofrecer envío cargá al menos un tramo de distancia."); envio.enabled = false; }
   if (!retiro.enabled && !envio.enabled) { err("Activá el retiro, el envío o los dos."); retiro.enabled = true; }
   if (retiro.enabled && retiro.direccion.length < 3) err("Cargá la dirección de retiro.");
 
@@ -180,11 +183,7 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
     adelanto: { modo: ad.modo === "sena" ? "sena" : "total", percent: int(ad.percent, 5, 100, d.pago.adelanto.percent) },
     mp: { enabled: mp.enabled === true },
     transferencia: { enabled: tr.enabled === true, alias, cbu, holder: text(tr.holder, 60), nota: text(tr.nota, 160) },
-    efectivo: {
-      enabled: r.pago ? ef.enabled === true : d.pago.efectivo.enabled,
-      label: text(ef.label, 40) || d.pago.efectivo.label,
-      sena: { enabled: obj(ef.sena).enabled === true, percent: int(obj(ef.sena).percent, 5, 100, d.pago.efectivo.sena.percent) },
-    },
+    efectivo: { enabled: r.pago ? ef.enabled === true : d.pago.efectivo.enabled, label: text(ef.label, 40) || d.pago.efectivo.label },
     holdMinutes: int(p.holdMinutes, 10, 120, d.pago.holdMinutes),
   };
   if (alias && !/^[A-Za-z0-9._-]{6,20}$/.test(alias)) { err("El alias debe tener entre 6 y 20 caracteres (letras, números, punto o guion)."); pago.transferencia.alias = ""; }
@@ -192,10 +191,6 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   if (pago.transferencia.enabled && !pago.transferencia.alias && !pago.transferencia.cbu) {
     err("Para cobrar por transferencia cargá un alias o un CBU.");
     pago.transferencia.enabled = false;
-  }
-  if (pago.efectivo.sena.enabled && !pago.mp.enabled) {
-    err("Para pedir seña al pagar al retirar, activá primero Mercado Pago.");
-    pago.efectivo.sena.enabled = false;
   }
   if (!pago.mp.enabled && !pago.transferencia.enabled && !pago.efectivo.enabled) {
     err("Activá al menos una forma de pago.");
@@ -371,6 +366,17 @@ export function unitPrice(p, chosen) {
   return Math.max(0, price);
 }
 
+// ---------- Envío por distancia (en línea recta desde el local) ----------
+export const kmTxt = (km) => String(km).replace(".", ",") + " km";
+export function distanciaKm(a, b) {
+  const rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.ceil(6371 * 2 * Math.asin(Math.sqrt(h)) * 10) / 10;
+}
+export const tramoPara = (envio, km) => envio.tramos.find((t) => km <= t.km) || null;
+export const envioMaxKm = (envio) => envio.tramos.at(-1)?.km ?? 0;
+
 export function shippingCost(zona, subtotal) {
   if (!zona) return 0;
   if (zona.gratisDesde > 0 && subtotal >= zona.gratisDesde) return 0;
@@ -378,32 +384,24 @@ export function shippingCost(zona, subtotal) {
 }
 
 // Cuánto se cobra al hacer el pedido según el medio de pago
-const porcentaje = (total, percent) => Math.min(total, Math.max(100, Math.round((total * percent) / 100 / 100) * 100));
 export function upfront(cfg, metodo, total) {
-  if (!(total > 0)) return 0;
-  if (metodo === "efectivo") {
-    // Pagar al retirar puede exigir una seña (que se cobra por Mercado Pago)
-    const sena = cfg.pago.efectivo?.sena;
-    return sena?.enabled ? porcentaje(total, sena.percent) : 0;
-  }
+  if (metodo === "efectivo" || !(total > 0)) return 0;
   if (cfg.pago.adelanto.modo === "total") return total;
-  return porcentaje(total, cfg.pago.adelanto.percent);
+  const raw = (total * cfg.pago.adelanto.percent) / 100;
+  return Math.min(total, Math.max(100, Math.round(raw / 100) * 100));
 }
 
 // Medios de pago que ve el cliente (Mercado Pago solo si además está conectado)
-// Si pagar al retirar exige seña y Mercado Pago no está listo para cobrarla, esa opción no se ofrece
 export const metodosActivos = (cfg, mpReady = true) =>
   ["mercadopago", "transferencia", "efectivo"].filter((m) =>
-    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady
-      : m === "transferencia" ? cfg.pago.transferencia.enabled
-      : cfg.pago.efectivo.enabled && (!cfg.pago.efectivo.sena.enabled || (cfg.pago.mp.enabled && mpReady))
+    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady : m === "transferencia" ? cfg.pago.transferencia.enabled : cfg.pago.efectivo.enabled
   );
 export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.enabled && "envio"].filter(Boolean);
 
 // ============================================================================
 //  Validación de un pedido (el servidor es la autoridad; el navegador solo avisa rápido)
 // ============================================================================
-export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false } = {}) {
+export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false, km = null } = {}) {
   if (!b || typeof b !== "object" || Array.isArray(b)) return { error: "Datos inválidos." };
   if (b.website) return { error: "Datos inválidos." }; // campo trampa anti-bots
   if (!cfg.abierto && !manual) return { error: cfg.avisoCerrado };
@@ -452,11 +450,13 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
 
   let zona = null, direccion = "";
   if (modo === "envio") {
-    const z = cfg.envio.zonas.find((x) => x.id === b.zona);
-    if (!z) return { error: "Elegí tu zona de envío." };
-    zona = { id: z.id, n: z.n, precio: z.precio, gratisDesde: z.gratisDesde };
     direccion = text(b.direccion, 120);
     if (direccion.length < 5) return { error: "Escribí la dirección de entrega (calle, número y piso/depto si corresponde)." };
+    // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
+    if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
+    const t = tramoPara(cfg.envio, km);
+    if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
+    zona = { id: "km", n: kmTxt(km), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
   }
   const envio = shippingCost(zona, subtotal);
 
@@ -474,7 +474,7 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
     value: {
       date, modo,
       franja: { id: franja.id, desde: franja.desde, hasta: franja.hasta },
-      zona: zona && { id: zona.id, n: zona.n }, direccion,
+      zona: zona && { id: zona.id, n: zona.n, km: zona.km }, direccion,
       name, phone, nota: longText(b.nota, 300),
       items, subtotal, envio, total,
       metodo: manual ? (["mercadopago", "transferencia", "efectivo"].includes(metodo) ? metodo : "efectivo") : metodo,

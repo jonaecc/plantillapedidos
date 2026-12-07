@@ -1,7 +1,8 @@
 // API del panel: /api/admin/*  (solo con sesión iniciada, salvo login).
 import {
-  STATUSES, addDays, dayClosed, dowOf, isDateKey, normalizeConfig, normalizeProduct, todayAR, validateOrder, ID_RE,
+  STATUSES, addDays, dayClosed, distanciaKm, dowOf, envioMaxKm, isDateKey, kmTxt, normalizeConfig, normalizeProduct, text, todayAR, tramoPara, validateOrder, ID_RE,
 } from "../../public/shared/rules.mjs";
+import { buscarDireccionGuardada } from "./geo.mjs";
 import { json, readJson } from "./http.mjs";
 import {
   GLOBAL_2FA, checkPassword, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
@@ -22,7 +23,8 @@ import { deleteFoto, saveFoto } from "./fotos.mjs";
 export const CSRF_HEADER = "pedidos";
 const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
 
-export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", twoFactorOff = false } = {}) {
+export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, twoFactorOff = false } = {}) {
+  const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
   const { pedidos, limites } = stores;
 
   return async (req, context = {}) => {
@@ -246,12 +248,29 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
     if (route === "pedido-nuevo" && m === "POST") {
       const { body: b, error: bad } = await body(16000);
       if (bad) return bad;
-      const { error, value } = validateOrder({ ...b, website: "" }, cfg, products, { now, manual: true });
+      const kmManual = b.modo === "envio" && b.km != null && b.km !== "" ? Number(b.km) : null;
+      const { error, value } = validateOrder({ ...b, website: "" }, cfg, products, { now, manual: true, km: Number.isFinite(kmManual) ? kmManual : null });
       if (error) return json({ error }, 400);
       const pagado = b.pagado === "total" ? value.total : Math.max(0, Math.min(value.total, Math.round(Number(b.pagado) || 0)));
       const r = await createOrder(stores, cfg, products, value, { source: "manual", now: now.getTime(), force: b.forzar === true, pagado });
       if (r.error) return json({ error: r.error, puedeForzar: !!r.cupo }, r.cupo ? 409 : 500);
       return json({ ok: true, pedido: { key: r.key, ...r.rec } }, 201);
+    }
+
+    // ---------- Mapa: ubicar el local y medir la distancia de un pedido cargado a mano ----------
+    if ((route === "geocodificar" || route === "envio-calcular") && m === "POST") {
+      const { body: b, error: bad } = await body(500);
+      if (bad) return bad;
+      const direccion = text(b?.direccion, 160);
+      if (direccion.length < 5) return json({ error: "Escribí la dirección (calle, número y localidad)." }, 400);
+      if (route === "envio-calcular" && !cfg.envio.origen) return json({ error: "Primero ubicá tu local en Ajustes → Envío." }, 400);
+      let g;
+      try { g = await ubicar(direccion, route === "envio-calcular" ? cfg.envio.origen : null); } catch { return json({ error: "No pudimos consultar el mapa en este momento. Probá de nuevo en un minuto." }, 503); }
+      if (!g) return json({ error: "No encontramos esa dirección en el mapa. Probá con calle, número y localidad." }, 404);
+      if (route === "geocodificar") return json({ ok: true, lat: g.lat, lng: g.lng, label: g.label });
+      const km = distanciaKm(cfg.envio.origen, g);
+      const t = tramoPara(cfg.envio, km);
+      return json({ ok: true, km, kmTxt: kmTxt(km), label: g.label, fuera: !t, maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
     }
 
     // ---------- Cupos de un día (para ver cuánto queda) ----------

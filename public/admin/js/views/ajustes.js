@@ -1,5 +1,5 @@
 // Ajustes: tienda abierta/cerrada, días y horarios, retiro y envío, cobros, condiciones y aviso diario.
-import { money, upfront } from "../../../shared/rules.mjs";
+import { money } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { DN, fechaLarga, h, toast, fill } from "../ui.js";
 
@@ -83,15 +83,37 @@ export async function render(root, ctx) {
     } })));
 
   // ---------- Retiro y envío ----------
-  const zonasBox = h("div", { class: "rows" });
-  const pintarZonas = () => fill(zonasBox, ...d.envio.zonas.map((z, i) => h("div", { class: "row-edit" },
-    campo("Zona o barrio", txt(z, "n", { maxlength: "40" })),
-    campo("Costo", num(z, "precio", { step: "100" })),
-    campo("Gratis desde", num(z, "gratisDesde", { step: "1000" }), "0 = nunca"),
-    quitar(() => { d.envio.zonas.splice(i, 1); pintarZonas(); }))));
-  pintarZonas();
-  const bloqueEnvio = h("div", {}, h("h3", { text: "Zonas de envío" }), zonasBox,
-    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar zona", onclick: () => { d.envio.zonas.push({ n: "", precio: 0, gratisDesde: 0 }); pintarZonas(); } })),
+  // Envío por distancia: se mide en línea recta desde el local, con OpenStreetMap (gratis, sin claves)
+  const dirLocal = h("input", { value: d.envio.origen?.direccion || "", maxlength: "160", placeholder: "Ej: Mitre 100, San Carlos de Bariloche" });
+  const ubicado = h("p", { class: "mini" });
+  const pintarUbicado = () => {
+    const o = d.envio.origen;
+    fill(ubicado, o ? ["Ubicado en: " + o.direccion + " · ", h("a", { href: `https://www.openstreetmap.org/?mlat=${o.lat}&mlon=${o.lng}#map=17/${o.lat}/${o.lng}`, target: "_blank", rel: "noopener noreferrer", text: "ver en el mapa" })] : "Todavía no ubicaste tu local.");
+  };
+  const btnUbicar = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Ubicar en el mapa", onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api.geocodificar(dirLocal.value);
+      d.envio.origen = { direccion: r.label, lat: r.lat, lng: r.lng };
+      pintarUbicado();
+      toast("Local ubicado. Abrí «ver en el mapa» y revisá que sea el lugar correcto");
+    } catch (x) { toast(x.message, true); }
+    e.target.disabled = false;
+  } });
+  const tramosBox = h("div", { class: "rows" });
+  const pintarTramos = () => fill(tramosBox, ...d.envio.tramos.map((t, i) => h("div", { class: "row-edit" },
+    campo("Hasta (km)", num(t, "km", { step: "0.5", min: "0.5", inputmode: "decimal" })),
+    campo("Costo del envío", num(t, "precio", { step: "100" })),
+    quitar(() => { d.envio.tramos.splice(i, 1); pintarTramos(); }))));
+  pintarUbicado();
+  pintarTramos();
+  const bloqueEnvio = h("div", {}, h("h3", { text: "Envío por distancia" }),
+    h("p", { class: "mini", text: "Medimos los kilómetros en línea recta desde tu local hasta la dirección del cliente. El último tramo es el límite: más lejos no se acepta el pedido." }),
+    campo("Dirección de tu local", dirLocal, "Con calle, número y localidad"),
+    h("div", { class: "btn-row" }, btnUbicar), ubicado,
+    h("h3", { text: "Tramos de distancia" }), tramosBox,
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar tramo", onclick: () => { d.envio.tramos.push({ km: (d.envio.tramos.at(-1)?.km || 0) + 3, precio: 0 }); pintarTramos(); } })),
+    campo("Envío gratis desde (opcional)", num(d.envio, "gratisDesde", { step: "1000" }), "Compra mínima para que el envío sea gratis. 0 = nunca"),
     campo("Aclaración para envíos (opcional)", txt(d.envio, "nota", { maxlength: "160", placeholder: "Ej: Enviamos con moto propia" })));
   const bloqueRetiro = h("div", {},
     campo("Dirección de retiro", txt(d.retiro, "direccion", { maxlength: "120" })),
@@ -153,20 +175,7 @@ export async function render(root, ctx) {
       campo("Titular", txt(p.transferencia, "holder", { maxlength: "60" })),
       campo("Aclaración (opcional)", txt(p.transferencia, "nota", { maxlength: "160", placeholder: "Ej: Mandá el comprobante por WhatsApp" }))),
     h("small", { class: "mini", text: "El pedido queda pendiente hasta que vos marques que recibiste la transferencia." }));
-  // Seña obligatoria para quien elige pagar al retirar (se cobra por Mercado Pago)
-  const sena = p.efectivo.sena;
-  const ejemploSena = h("p", { class: "mini" });
-  const pintarEjemploSena = () => (ejemploSena.textContent = `Ej: en un pedido de ${money(20000)} el cliente paga ${money(upfront({ pago: { efectivo: { sena: { enabled: true, percent: sena.percent } } } }, "efectivo", 20000))} con Mercado Pago al pedir y el resto al retirar.`);
-  pintarEjemploSena();
-  const bloqueSena = h("div", {},
-    h("label", { class: "field" }, h("span", { text: "Porcentaje de seña" }), num(sena, "percent", { min: "5", max: "100", oninput: (e) => { sena.percent = Number(e.target.value) || 0; pintarEjemploSena(); } })),
-    ejemploSena,
-    h("p", { class: "mini", text: "Necesita Mercado Pago activado y conectado. Si se desconecta, «pagar al retirar» deja de mostrarse hasta que lo vuelvas a conectar." }));
-  bloqueSena.hidden = !sena.enabled;
-  const bloqueEfectivo = h("div", { class: "grupo" },
-    campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })),
-    check(sena, "enabled", "Exigir una seña con Mercado Pago para encargar", () => (bloqueSena.hidden = !sena.enabled)),
-    bloqueSena);
+  const bloqueEfectivo = h("div", { class: "grupo" }, campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })));
   const verPagos = () => { bloqueMp.hidden = !p.mp.enabled; bloqueTransf.hidden = !p.transferencia.enabled; bloqueEfectivo.hidden = !p.efectivo.enabled; };
   verPagos();
 

@@ -13,7 +13,7 @@ async function setup(rem = { enabled: true, email: "yo@negocio.com", hour: 20 })
   await seed(stores, { reminders: rem });
   const [cfg, products] = [await loadConfig(stores), await loadProducts(stores)];
   const add = async (extra) => {
-    const { value, error } = validateOrder({ modo: "retiro", date: "2026-03-03", franja: "manana01", name: "Ana", phone: "2944123456", metodo: "efectivo", items: [{ pid: "pmedia01", qty: 2 }], ...extra }, cfg, products, { manual: true, now: new Date("2026-03-02T10:00:00-03:00") });
+    const { value, error } = validateOrder({ modo: "retiro", date: "2026-03-03", franja: "manana01", name: "Ana", phone: "2944123456", metodo: "efectivo", items: [{ pid: "pmedia01", qty: 2 }], ...extra }, cfg, products, { manual: true, km: 2, now: new Date("2026-03-02T10:00:00-03:00") });
     assert.equal(error, undefined);
     return createOrder(stores, cfg, products, value, { source: "manual" });
   };
@@ -25,13 +25,13 @@ async function setup(rem = { enabled: true, email: "yo@negocio.com", hour: 20 })
 test("manda un solo correo por día, con lo que hay que preparar y la lista de pedidos", async () => {
   const { stores, add, sent, mailer } = await setup();
   await add();
-  await add({ name: "Juan", modo: "envio", zona: "zcentro1", direccion: "Mitre 456", franja: "tarde001", items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Frutilla" }] }] });
+  await add({ name: "Juan", modo: "envio", direccion: "Mitre 456", franja: "tarde001", items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Frutilla" }] }] });
   const r = await runDailyReminder(stores, { mailer, now: NOW, siteUrl: "https://tienda.ar" });
   assert.deepEqual(r, { enviado: true, pedidos: 2 });
   assert.match(sent[0].subject, /Mañana tenés 2 pedidos/);
   assert.match(sent[0].text, /2× Medialunas x12/);
   assert.match(sent[0].text, /1× Torta {2}\(1 Frutilla\)/);
-  assert.match(sent[0].text, /Envío a Mitre 456 \(Centro\)/);
+  assert.match(sent[0].text, /Envío a Mitre 456 \(2 km\)/);
   assert.match(sent[0].text, /tienda\.ar\/admin\/#\/produccion/);
   assert.equal((await runDailyReminder(stores, { mailer, now: NOW })).motivo, "ya enviado");
   assert.equal(sent.length, 1);

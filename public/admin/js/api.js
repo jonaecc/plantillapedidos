@@ -29,6 +29,8 @@ export const api = {
   buscar: (code) => call("GET", "buscar?code=" + encodeURIComponent(code)),
   pedido: (code, action, extra = {}) => call("POST", "pedido", { code, action, ...extra }),
   pedidoNuevo: (data) => call("POST", "pedido-nuevo", data),
+  geocodificar: (direccion) => call("POST", "geocodificar", { direccion }),
+  envioCalcular: (direccion) => call("POST", "envio-calcular", { direccion }),
   productos: () => call("GET", "productos"),
   producto: (p) => call("POST", "producto", p),
   borrarProducto: (id) => call("POST", "producto-borrar", { id }),
