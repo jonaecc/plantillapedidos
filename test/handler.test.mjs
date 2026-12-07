@@ -250,3 +250,58 @@ test("tienda cerrada: no toma pedidos y lo explica", async () => {
   assert.equal(r.status, 400);
   assert.match(r.body.error, /lunes/);
 });
+
+// ---------- Envío medido con el GPS del celular ----------
+const reverse = async () => "Mitre 456, Bariloche";
+const gpsCerca = { lat: -41.1435, lng: -71.3103 }; // ~1,2 km del local
+const gpsLejos = { lat: -41.3, lng: -71.3103 }; // ~18,6 km
+
+test("GPS: la tienda calcula el envío con la ubicación del cliente y muestra su dirección", async () => {
+  const { get } = await setup({}, { geo, reverse });
+  const q = (v) => get("envioGps=" + v);
+  let r = await q(`${gpsCerca.lat},${gpsCerca.lng}`);
+  assert.deepEqual([r.status, r.body.km, r.body.precio, r.body.fuera, r.body.label], [200, 1.2, 2000, false, "Mitre 456, Bariloche"]);
+  assert.deepEqual(r.body.gps, gpsCerca);
+  r = await q(`${gpsLejos.lat},${gpsLejos.lng}`);
+  assert.deepEqual([r.body.fuera, r.body.precio], [true, null]);
+});
+
+test("GPS: coordenadas inventadas o fuera de Argentina se rechazan", async () => {
+  const { get } = await setup({}, { geo, reverse });
+  for (const v of ["51.5,-0.12", "0,0", "abc,def", "-41.1", "", ",", "-41.1;-71.3", "NaN,NaN", "-41.1,Infinity"]) {
+    assert.equal((await get("envioGps=" + encodeURIComponent(v))).status, 400, v);
+  }
+});
+
+test("GPS: el pedido usa la distancia medida por el servidor con esas coordenadas, y queda marcado", async () => {
+  const { post, stores } = await setup({}, { geo, reverse });
+  const r = await post(envio({ direccion: "Mitre 456 piso 3 B", gps: gpsCerca }));
+  assert.equal(r.status, 201);
+  const found = await findOrder(stores, r.body.pedido.code);
+  assert.equal(found.rec.zona.km, 1.2);
+  assert.equal(found.rec.zona.n, "1,2 km · por GPS");
+  assert.equal(found.rec.zona.precio, undefined);
+  assert.equal(found.rec.direccion, "Mitre 456 piso 3 B");
+  assert.equal(found.rec.envio, 2000, "el costo sale del tramo, no de lo que mande el navegador");
+});
+
+test("GPS: no sirve para colarse: coordenadas falsas, lejanas o sin dirección escrita no pasan", async () => {
+  const { post } = await setup({}, { geo, reverse });
+  assert.equal((await post(envio({ gps: { lat: 51.5, lng: -0.12 } }))).status, 400);
+  assert.equal((await post(envio({ gps: { lat: "x", lng: 1 } }))).status, 400);
+  assert.equal((await post(envio({ gps: { lat: [-41.14], lng: -71.31 } }))).status, 400);
+  let r = await post(envio({ gps: gpsLejos }));
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /llegamos hasta 6 km/);
+  r = await post(envio({ direccion: "", gps: gpsCerca }));
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /dirección de entrega/);
+  // un retiro ignora el GPS y no cambia nada
+  assert.equal((await post(pedido({ gps: gpsCerca }))).status, 201);
+});
+
+test("mapa: la tienda avisa cuando la dirección es aproximada", async () => {
+  const { get } = await setup({}, { geo: async () => ({ lat: -41.1435, lng: -71.3103, label: "Granada, Bariloche", aprox: true }) });
+  const r = await get("envio=" + encodeURIComponent("Nueva Granada 222"));
+  assert.equal(r.body.aprox, true);
+});

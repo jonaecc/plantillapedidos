@@ -30,6 +30,7 @@ export const api = {
   pedido: (code, action, extra = {}) => call("POST", "pedido", { code, action, ...extra }),
   pedidoNuevo: (data) => call("POST", "pedido-nuevo", data),
   geocodificar: (direccion) => call("POST", "geocodificar", { direccion }),
+  geocodificarGps: (lat, lng) => call("POST", "geocodificar", { lat, lng }),
   envioCalcular: (direccion) => call("POST", "envio-calcular", { direccion }),
   productos: () => call("GET", "productos"),
   producto: (p) => call("POST", "producto", p),

@@ -12,10 +12,10 @@ const DIAS = orderDays(normalizeConfig(CONFIG).config);
 const FUT = DIAS.at(-1), FUT2 = DIAS.at(-2);
 const HOY = todayAR();
 
-async function setup({ token = PASS, cfg = {}, mailer = null, geo = null } = {}) {
+async function setup({ token = PASS, cfg = {}, mailer = null, geo = null, reverse = null } = {}) {
   const stores = fakeStores();
   await seed(stores, cfg);
-  const admin = createAdminHandler(stores, { adminToken: token, mailer, geo });
+  const admin = createAdminHandler(stores, { adminToken: token, mailer, geo, reverse });
   const pub = createHandler(stores);
   const call = async (method, route, { body, cookie, ip = "1.1.1.1", csrf = true, raw, type } = {}) => {
     const r = await admin(new Request("http://x/api/admin/" + route, {
@@ -315,4 +315,18 @@ test("resumen: pedidos de hoy y de mañana, y pedidos viejos sin cerrar", async 
   const rec = await stores.pedidos.get(k, { type: "json" });
   await stores.pedidos.setJSON(`${addDays(HOY, -1)}_${rec.code}`, { ...rec, date: addDays(HOY, -1) });
   assert.equal((await as("GET", "resumen")).body.sinCerrar.length, 1);
+});
+
+test("ubicar el local con el GPS: devuelve la dirección y rechaza coordenadas fuera de Argentina", async () => {
+  const { as } = await setup({ reverse: async () => "Belgrano 10, Bariloche" });
+  const ok = await as("POST", "geocodificar", { body: { lat: -41.13351234, lng: -71.31031234 } });
+  assert.deepEqual([ok.status, ok.body.lat, ok.body.lng, ok.body.label], [200, -41.13351, -71.31031, "Belgrano 10, Bariloche"]);
+  assert.equal((await as("POST", "geocodificar", { body: { lat: 51.5, lng: -0.12 } })).status, 400);
+  assert.equal((await as("POST", "geocodificar", { body: { lat: [-41], lng: -71 } })).status, 400);
+  assert.equal((await as("POST", "geocodificar", { body: { lat: "hola", lng: -71 } })).status, 400);
+});
+
+test("mapa en el panel: avisa cuando la dirección es aproximada", async () => {
+  const { as } = await setup({ geo: async () => ({ lat: -41.1335, lng: -71.3103, label: "Granada", aprox: true }) });
+  assert.equal((await as("POST", "geocodificar", { body: { direccion: "Nueva Granada 222" } })).body.aprox, true);
 });

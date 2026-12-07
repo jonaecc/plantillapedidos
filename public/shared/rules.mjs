@@ -443,7 +443,7 @@ export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.
 // ============================================================================
 //  Validación de un pedido (el servidor es la autoridad; el navegador solo avisa rápido)
 // ============================================================================
-export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false, km = null } = {}) {
+export function validateOrder(b, cfg, products, { now = new Date(), mpReady = true, manual = false, km = null, porGps = false } = {}) {
   if (!b || typeof b !== "object" || Array.isArray(b)) return { error: "Datos inválidos." };
   if (b.website) return { error: "Datos inválidos." }; // campo trampa anti-bots
   if (!cfg.abierto && !manual) return { error: cfg.avisoCerrado };
@@ -498,7 +498,7 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
     if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
     const t = tramoPara(cfg.envio, km);
     if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
-    zona = { id: "km", n: kmTxt(km), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
+    zona = { id: "km", n: kmTxt(km) + (porGps ? " · por GPS" : ""), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
   }
   const envio = shippingCost(zona, subtotal);
 
