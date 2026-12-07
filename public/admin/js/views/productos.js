@@ -34,7 +34,7 @@ export async function render(root, ctx) {
         p.cupo ? `${p.cupo} por día` : null,
         p.dias.length ? p.dias.map((d) => DN[d]).join(" ") : null,
         p.anticipacion ? `${p.anticipacion} días antes` : null,
-        !p.activo ? "oculto" : agotadoHoy ? "agotado hoy" : null,
+        !p.activo ? "descontinuado" : agotadoHoy ? "agotado hoy" : null,
       ].filter(Boolean).join(" · ");
       return h("li", { class: "prow" + (!p.activo || agotadoHoy ? " prow--off" : "") },
         p.foto ? h("img", { src: fotoUrl(p.foto), alt: "", loading: "lazy", width: "56", height: "56" }) : h("span", { class: "ph", "aria-hidden": "true", text: p.n[0]?.toUpperCase() || "?" }),
@@ -44,6 +44,11 @@ export async function render(root, ctx) {
             e.target.disabled = true;
             try { lista = (await api.agotado(p.id, hoy, !agotadoHoy)).productos; toast(agotadoHoy ? "Disponible otra vez hoy" : "Marcado agotado por hoy"); pintar(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
           } }) : null,
+          h("button", { class: "btn btn--ghost btn--sm", type: "button", text: p.activo ? "Descontinuar" : "Reactivar", onclick: async (e) => {
+            e.target.disabled = true;
+            const reactivar = !p.activo;
+            try { lista = (await api.producto({ ...p, activo: reactivar })).productos; toast(reactivar ? "Producto reactivado: ya aparece en la tienda" : "Producto descontinuado: ya no aparece en la tienda"); pintar(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
+          } }),
           h("button", { class: "btn btn--sm", type: "button", text: "Editar", onclick: () => editar(p) }),
           h("span", { class: "orden" },
             h("button", { type: "button", "aria-label": "Subir " + p.n, text: "▲", disabled: i === 0, onclick: () => mover(p.id, -1) }),
@@ -51,7 +56,7 @@ export async function render(root, ctx) {
     };
     fill(root, 
       h("div", { class: "row-head" }, h("h1", { text: "Productos" }), h("button", { class: "btn btn--sm", type: "button", text: "+ Nuevo producto", onclick: () => editar(null) })),
-      h("p", { class: "lead", text: "Lo que cargues acá aparece en tu tienda. «Agotado hoy» lo saca solo por hoy; mañana vuelve solo." }),
+      h("p", { class: "lead", text: "Lo que cargues acá aparece en tu tienda. «Agotado hoy» lo saca solo por hoy; mañana vuelve solo. «Descontinuar» lo oculta hasta que lo reactives, sin borrar nada." }),
       lista.length ? cats.map((c) => [h("h2", { class: "cat-h", text: c }), h("ul", { class: "prods" }, lista.filter((p) => p.cat === c).map((p) => fila(p, lista.indexOf(p))))])
         : emptyState("Todavía no cargaste productos.", h("button", { class: "btn", type: "button", text: "Cargar el primero", onclick: () => editar(null) })));
   };
