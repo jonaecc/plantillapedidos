@@ -1,5 +1,5 @@
 // Ajustes: tienda abierta/cerrada, días y horarios, retiro y envío, cobros, condiciones y aviso diario.
-import { money } from "../../../shared/rules.mjs";
+import { PAGAR_EFECTIVO, TIPO_PEDIDO, money } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { DN, fechaLarga, h, toast, fill } from "../ui.js";
 
@@ -125,14 +125,6 @@ export async function render(root, ctx) {
 
   // ---------- Cobros ----------
   const p = d.pago;
-  const ejemplo = h("small", { class: "mini" });
-  const pintarEjemplo = () => (ejemplo.textContent = p.adelanto.modo === "sena"
-    ? `Ej: en un pedido de ${money(20000)} se paga ${money(Math.round((20000 * p.adelanto.percent) / 100))} al pedir y el resto al retirar.`
-    : "Con Mercado Pago o transferencia se paga el total al pedir.");
-  pintarEjemplo();
-  const pct = h("label", { class: "field" }, h("span", { text: "Porcentaje de seña" }), num(p.adelanto, "percent", { min: "5", max: "100", oninput: (e) => { p.adelanto.percent = Number(e.target.value) || 0; pintarEjemplo(); } }));
-  pct.hidden = p.adelanto.modo !== "sena";
-
   // Mercado Pago: estado de la conexión
   const botonConectar = (texto) => h("button", { class: "btn btn--sm", type: "button", text: texto, onclick: async (e) => {
     e.target.disabled = true;
@@ -174,21 +166,49 @@ export async function render(root, ctx) {
       campo("Titular", txt(p.transferencia, "holder", { maxlength: "60" })),
       campo("Aclaración (opcional)", txt(p.transferencia, "nota", { maxlength: "160", placeholder: "Ej: Mandá el comprobante por WhatsApp" }))),
     h("small", { class: "mini", text: "El pedido queda pendiente hasta que vos marques que recibiste la transferencia." }));
-  const bloqueEfectivo = h("div", { class: "grupo" }, campo("Cómo lo ve el cliente", txt(p.efectivo, "label", { maxlength: "40" })));
-  const verPagos = () => { bloqueMp.hidden = !p.mp.enabled; bloqueTransf.hidden = !p.transferencia.enabled; bloqueEfectivo.hidden = !p.efectivo.enabled; };
+  const verPagos = () => { bloqueMp.hidden = !p.mp.enabled; bloqueTransf.hidden = !p.transferencia.enabled; };
   verPagos();
 
+  // Pago en efectivo y seña, por tipo de pedido (retirar o envío)
+  const TITULO_TIPO = { retiro: "Pedidos para retirar", envio: "Envíos" };
+  const bloqueTipo = (modo) => {
+    const s = p.sena[modo], resto = modo === "retiro" ? "retirar" : "recibir";
+    const ejemplo = h("small", { class: "mini" }), nota = h("small", { class: "mini" });
+    const pintar = () => {
+      // Si la seña se pide en todos los pedidos, pagar en efectivo sería una salida sin seña: no se puede ofrecer.
+      // Con un monto mínimo sí: los pedidos más chicos pueden pagarse en efectivo y desde ese monto se exige seña.
+      const siempre = s.enabled && !(s.desde > 0);
+      if (siempre) p.efectivo[modo] = false;
+      inputEfectivo.checked = !!p.efectivo[modo];
+      inputEfectivo.disabled = siempre;
+      campos.hidden = ejemplo.hidden = nota.hidden = !s.enabled;
+      nota.textContent = siempre
+        ? `Con seña en todos los ${TIPO_PEDIDO[modo]} no se ofrece «${PAGAR_EFECTIVO[modo]}»: el saldo se cobra igual al ${resto}.`
+        : `Los ${TIPO_PEDIDO[modo]} de menos de ${money(s.desde)} se pueden pagar en efectivo; desde ese monto se exige seña y esa opción no se ofrece.`;
+      const base = s.desde > 0 ? s.desde : 20000;
+      ejemplo.textContent = `Ej: en un pedido de ${money(base)} se paga ${money(Math.round((base * s.percent) / 100))} al pedir y el resto al ${resto}.`
+        + (s.desde > 0 ? ` Los pedidos de menos de ${money(s.desde)} no piden seña.` : "");
+    };
+    const chkEfectivo = check(p.efectivo, modo, PAGAR_EFECTIVO[modo], pintar);
+    const inputEfectivo = chkEfectivo.querySelector("input");
+    const campos = h("div", { class: "form-grid two" },
+      campo("Porcentaje de seña", num(s, "percent", { min: "5", max: "100", oninput: (e) => { s.percent = Number(e.target.value) || 0; pintar(); } })),
+      campo("Pedir seña solo desde (pesos, opcional)", num(s, "desde", { min: "0", step: "1000", oninput: (e) => { s.desde = Number(e.target.value) || 0; pintar(); } }), "0 = se pide en todos los pedidos."));
+    const bloque = h("div", { class: "grupo" }, h("h3", { text: TITULO_TIPO[modo] }),
+      chkEfectivo,
+      check(s, "enabled", "Pedir seña (se paga por Mercado Pago o transferencia)", pintar),
+      campos, ejemplo, nota);
+    pintar();
+    return bloque;
+  };
+
   const seccionCobros = h("section", { class: "card" }, h("h2", { text: "Cobros" }),
-    h("div", { class: "form-grid two" },
-      campo("Al pedir con Mercado Pago o transferencia se paga", h("select", { onchange: (e) => { p.adelanto.modo = e.target.value; pct.hidden = e.target.value !== "sena"; pintarEjemplo(); } },
-        h("option", { value: "total", text: "El total", selected: p.adelanto.modo === "total" }), h("option", { value: "sena", text: "Una seña", selected: p.adelanto.modo === "sena" }))),
-      pct),
-    ejemplo,
     campo("Compra mínima", num(d, "minimo", { step: "1000" }), "0 = sin mínimo"),
-    h("h3", { text: "Formas de pago" }),
+    h("h3", { text: "Cobrar online" }),
     check(p.mp, "enabled", "Mercado Pago (se confirma solo)", verPagos), bloqueMp,
     check(p.transferencia, "enabled", "Transferencia (vos confirmás el pago)", verPagos), bloqueTransf,
-    check(p.efectivo, "enabled", "Pago al retirar o recibir", verPagos), bloqueEfectivo);
+    h("p", { class: "lead", text: "Sin seña, el cliente paga el total al pedir (online) o en efectivo si lo dejás activo. Con seña, paga un porcentaje al pedir y el resto al retirar o recibir." }),
+    bloqueTipo("retiro"), bloqueTipo("envio"));
 
   // ---------- Condiciones ----------
   const seccionPolitica = h("section", { class: "card" }, h("h2", { text: "Condiciones del pedido" }),

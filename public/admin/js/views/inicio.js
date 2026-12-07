@@ -1,5 +1,5 @@
 // Inicio: lo urgente primero (pagos por revisar, pedidos de hoy y de mañana) y cómo viene el negocio.
-import { money, saldoDe } from "../../../shared/rules.mjs";
+import { TIPO_PEDIDO, modosSinPago, money, saldoDe } from "../../../shared/rules.mjs";
 import { WHATSAPP_DE_EJEMPLO } from "../../../shared/negocio.mjs";
 import { api } from "../api.js";
 import { DN, emptyState, fechaLarga, h, pctText, tile, toast, fill } from "../ui.js";
@@ -15,7 +15,7 @@ const MOTIVO = {
 };
 
 export async function render(root, ctx) {
-  const [r, { config: cfg }] = await Promise.all([api.resumen(), api.getConfig()]);
+  const [r, { config: cfg, mp }] = await Promise.all([api.resumen(), api.getConfig()]);
   const reload = () => ctx.refresh();
   const abrir = (o) => openPedido(o, { cfg, onChange: reload });
   const hora = new Date().getHours();
@@ -30,6 +30,13 @@ export async function render(root, ctx) {
     avisos.push(h("div", { class: "card", role: "alert" }, h("h2", { text: "Falta cargar tu WhatsApp" }),
       h("p", { class: "lead", text: "Todavía figura el número de ejemplo. Cargalo en Ajustes antes de compartir el link de tu tienda." }),
       h("a", { href: "#/ajustes", class: "btn btn--sm", text: "Ir a Ajustes" })));
+  }
+  // Mercado Pago activado pero desconectado puede dejar a un tipo de pedido sin ninguna forma de pago
+  const sinPago = modosSinPago(cfg, !!mp?.configured);
+  if (sinPago.length) {
+    avisos.push(h("div", { class: "card", role: "alert" }, h("h2", { text: "Tus clientes no pueden pagar" }),
+      h("p", { class: "lead", text: `No hay ninguna forma de pago disponible en ${sinPago.map((m) => TIPO_PEDIDO[m]).join(" ni en ")}${cfg.pago.mp.enabled && !mp?.configured ? ": Mercado Pago está activado pero no está conectado" : ""}. Esos pedidos no se pueden terminar desde la web hasta que lo resuelvas.` }),
+      h("a", { href: "#/ajustes", class: "btn btn--sm", text: "Revisar los cobros" })));
   }
   if (!r.abierto) {
     avisos.push(h("div", { class: "alert", role: "status" }, h("b", { text: "La tienda está cerrada: no entran pedidos por la web." }), h("p", {}, h("a", { href: "#/ajustes", text: "Abrirla desde Ajustes" }))));

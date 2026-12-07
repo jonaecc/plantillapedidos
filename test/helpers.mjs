@@ -56,10 +56,10 @@ export const CONFIG = {
   // Local en San Carlos de Bariloche; hasta 3 km $2.000, hasta 6 km $4.000 (más lejos no se envía); gratis desde $30.000
   envio: { enabled: true, origen: { direccion: "Mitre 100, Bariloche", lat: -41.1335, lng: -71.3103 }, tramos: [{ km: 3, precio: 2000 }, { km: 6, precio: 4000 }], gratisDesde: 30000, nota: "" },
   pago: {
-    adelanto: { modo: "total", percent: 50 },
     mp: { enabled: false },
     transferencia: { enabled: true, alias: "mi.negocio.ok", cbu: "", holder: "Ana", nota: "" },
-    efectivo: { enabled: true },
+    efectivo: { retiro: true, envio: true },
+    sena: { retiro: { enabled: false, percent: 50, desde: 0 }, envio: { enabled: false, percent: 50, desde: 0 } },
     holdMinutes: 30,
   },
   reminders: { enabled: false, email: "", hour: 20 },
@@ -76,3 +76,9 @@ export async function seed(stores, cfg = {}, products = PRODUCTS) {
   await stores.config.setJSON("settings", { ...structuredClone(CONFIG), ...cfg });
   await stores.config.setJSON("productos", structuredClone(products));
 }
+
+// Seña activada en los tipos de pedido indicados (por defecto, en retiro y en envío)
+export const senaEn = (percent, { desde = 0, modos = ["retiro", "envio"] } = {}) => ({
+  retiro: { enabled: modos.includes("retiro"), percent, desde },
+  envio: { enabled: modos.includes("envio"), percent, desde },
+});

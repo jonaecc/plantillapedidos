@@ -18,6 +18,9 @@ export const STATUS_LABEL = {
   cancelado: "Cancelado",
 };
 export const METODO_LABEL = { mercadopago: "Mercado Pago", transferencia: "Transferencia", efectivo: "Al retirar / recibir" };
+// Pagar en efectivo según el tipo de pedido, y cómo se llama cada tipo
+export const PAGAR_EFECTIVO = { retiro: "Pagar al retirar", envio: "Pagar al recibir" };
+export const TIPO_PEDIDO = { retiro: "pedidos para retirar", envio: "envíos" };
 export const MODO_LABEL = { retiro: "Retiro", envio: "Envío" };
 
 // ---------- Utilidades ----------
@@ -108,10 +111,14 @@ export const DEFAULT_CONFIG = {
   // Envío por distancia: origen = ubicación del local; tramos = hasta cuántos km y cuánto cuesta (el último tramo es el límite)
   envio: { enabled: false, origen: null, tramos: [], gratisDesde: 0, nota: "" },
   pago: {
-    adelanto: { modo: "total", percent: 50 }, // cuánto se paga al pedir con Mercado Pago o transferencia
     mp: { enabled: false },
     transferencia: { enabled: false, alias: "", cbu: "", holder: "", nota: "" },
-    efectivo: { enabled: true, label: "Pago al retirar o recibir" },
+    // Pagar en efectivo: al retirar (retiro) o al recibir (envío). Se puede ofrecer en uno, en los dos o en ninguno.
+    efectivo: { retiro: true, envio: true },
+    // Seña por tipo de pedido. Se cobra al pedir por Mercado Pago o transferencia y el resto se paga al retirar o recibir.
+    // desde: monto a partir del cual se pide (0 = siempre); por debajo, el pedido se paga como sin seña.
+    // Sin seña se paga el total al pedir (Mercado Pago o transferencia) o en efectivo, si ese tipo de pedido lo permite.
+    sena: { retiro: { enabled: false, percent: 50, desde: 0 }, envio: { enabled: false, percent: 50, desde: 0 } },
     holdMinutes: 30, // minutos que se guarda el cupo mientras se paga con Mercado Pago
   },
   politica: "",
@@ -177,13 +184,19 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   if (retiro.enabled && retiro.direccion.length < 3) err("Cargá la dirección de retiro.");
 
   // Pagos
-  const p = obj(r.pago), ad = obj(p.adelanto), tr = obj(p.transferencia), ef = obj(p.efectivo), mp = obj(p.mp);
+  const p = obj(r.pago), tr = obj(p.transferencia), ef = obj(p.efectivo), mp = obj(p.mp), sn = obj(p.sena);
+  // Efectivo y seña van por tipo de pedido (retiro / envío); lo que falte toma el valor predeterminado
+  const efectivoDe = (modo) => (ef[modo] === undefined ? d.pago.efectivo[modo] : ef[modo] === true);
+  const senaDe = (modo) => {
+    const s = obj(sn[modo]);
+    return { enabled: s.enabled === true, percent: int(s.percent, 5, 100, d.pago.sena[modo].percent), desde: int(s.desde, 0, 10_000_000, 0) };
+  };
   const alias = text(tr.alias, 20), cbu = String(tr.cbu ?? "").replace(/\D/g, "");
   const pago = {
-    adelanto: { modo: ad.modo === "sena" ? "sena" : "total", percent: int(ad.percent, 5, 100, d.pago.adelanto.percent) },
     mp: { enabled: mp.enabled === true },
     transferencia: { enabled: tr.enabled === true, alias, cbu, holder: text(tr.holder, 60), nota: text(tr.nota, 160) },
-    efectivo: { enabled: r.pago ? ef.enabled === true : d.pago.efectivo.enabled, label: text(ef.label, 40) || d.pago.efectivo.label },
+    efectivo: { retiro: efectivoDe("retiro"), envio: efectivoDe("envio") },
+    sena: { retiro: senaDe("retiro"), envio: senaDe("envio") },
     holdMinutes: int(p.holdMinutes, 10, 120, d.pago.holdMinutes),
   };
   if (alias && !/^[A-Za-z0-9._-]{6,20}$/.test(alias)) { err("El alias debe tener entre 6 y 20 caracteres (letras, números, punto o guion)."); pago.transferencia.alias = ""; }
@@ -192,9 +205,22 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
     err("Para cobrar por transferencia cargá un alias o un CBU.");
     pago.transferencia.enabled = false;
   }
-  if (!pago.mp.enabled && !pago.transferencia.enabled && !pago.efectivo.enabled) {
-    err("Activá al menos una forma de pago.");
-    pago.efectivo.enabled = true;
+  for (const modo of ["retiro", "envio"]) {
+    const s = pago.sena[modo];
+    // La seña necesita un medio para cobrarse al pedir
+    if (s.enabled && !pago.mp.enabled && !pago.transferencia.enabled) {
+      err(`Para pedir seña en ${TIPO_PEDIDO[modo]} activá Mercado Pago o transferencia.`);
+      s.enabled = false;
+    }
+    // Si la seña se pide siempre (desde = 0), pagar en efectivo sería una salida sin seña. Con un monto mínimo sí tiene sentido
+    if (s.enabled && s.desde === 0 && pago.efectivo[modo]) {
+      err(`Con seña en todos los ${TIPO_PEDIDO[modo]}, quien elige «${PAGAR_EFECTIVO[modo]}» no deja nada al pedir. Desactivá esa opción o indicá desde qué monto se pide seña.`);
+      pago.efectivo[modo] = false;
+    }
+    if ((modo === "retiro" ? retiro.enabled : envio.enabled) && !pago.mp.enabled && !pago.transferencia.enabled && !pago.efectivo[modo]) {
+      err(`Activá al menos una forma de pago en ${TIPO_PEDIDO[modo]}.`);
+      pago.efectivo[modo] = true;
+    }
   }
 
   // Días cerrados puntuales: solo se guardan los de hoy en adelante
@@ -380,19 +406,35 @@ export function shippingCost(zona, subtotal) {
   return zona.precio;
 }
 
-// Cuánto se cobra al hacer el pedido según el medio de pago
-export function upfront(cfg, metodo, total) {
+// ¿Este pedido exige seña? Solo si ese tipo de pedido (retiro o envío) la pide y el total llega al monto mínimo (desde = 0: siempre)
+export const exigeSena = (cfg, modo, total) => {
+  const s = cfg.pago.sena?.[modo];
+  return !!s?.enabled && total >= (s.desde || 0);
+};
+// ¿Se ofrece pagar en efectivo en este pedido? Si exige seña, no: alcanzaría con elegirlo para saltearla
+export const efectivoOfrecido = (cfg, modo, total) => cfg.pago.efectivo?.[modo] === true && !exigeSena(cfg, modo, total);
+
+// Cuánto se cobra al hacer el pedido según el medio de pago (en efectivo no se cobra nada al pedir)
+export function upfront(cfg, metodo, total, modo) {
   if (metodo === "efectivo" || !(total > 0)) return 0;
-  if (cfg.pago.adelanto.modo === "total") return total;
-  const raw = (total * cfg.pago.adelanto.percent) / 100;
+  if (!exigeSena(cfg, modo, total)) return total;
+  const raw = (total * cfg.pago.sena[modo].percent) / 100;
   return Math.min(total, Math.max(100, Math.round(raw / 100) * 100));
 }
 
-// Medios de pago que ve el cliente (Mercado Pago solo si además está conectado)
-export const metodosActivos = (cfg, mpReady = true) =>
+// Medios de pago que ve el cliente (Mercado Pago solo si además está conectado).
+// Con `modo` y `total` se tiene en cuenta ese pedido; sin ellos, es la lista general (efectivo si algún tipo de pedido lo permite)
+export const metodosActivos = (cfg, mpReady = true, modo, total) =>
   ["mercadopago", "transferencia", "efectivo"].filter((m) =>
-    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady : m === "transferencia" ? cfg.pago.transferencia.enabled : cfg.pago.efectivo.enabled
+    m === "mercadopago" ? cfg.pago.mp.enabled && mpReady
+      : m === "transferencia" ? cfg.pago.transferencia.enabled
+      : modo === undefined ? cfg.pago.efectivo.retiro || cfg.pago.efectivo.envio
+      : efectivoOfrecido(cfg, modo, total)
   );
+// Tipos de pedido activos que, con lo que está conectado hoy, se quedan sin ninguna forma de pago (para avisar al vendedor).
+// Se prueba con un pedido mínimo y con uno enorme, porque la seña desde un monto cambia las opciones según el total
+export const modosSinPago = (cfg, mpReady) =>
+  modosActivos(cfg).filter((modo) => [1, Number.MAX_SAFE_INTEGER].some((total) => !metodosActivos(cfg, mpReady, modo, total).length));
 export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.enabled && "envio"].filter(Boolean);
 
 // ============================================================================
@@ -462,11 +504,14 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
   const phone = String(b.phone ?? "").trim().replace(/[^\d+]/g, "");
   if (phone.replace(/\D/g, "").length < 8 || phone.length > 20) return { error: "Escribí un WhatsApp válido para avisarte de tu pedido." };
 
+  const total = subtotal + envio;
   const metodo = String(b.metodo ?? "");
-  if (!manual && !metodosActivos(cfg, mpReady).includes(metodo)) return { error: "Elegí una forma de pago." };
+  if (!manual && metodo === "efectivo" && cfg.pago.efectivo[modo] && exigeSena(cfg, modo, total)) {
+    return { error: "Para este pedido se pide una seña: pagala con Mercado Pago o transferencia." };
+  }
+  if (!manual && !metodosActivos(cfg, mpReady, modo, total).includes(metodo)) return { error: "Elegí una forma de pago." };
   if (!manual && cfg.politica && b.acepta !== true) return { error: "Para seguir, aceptá las condiciones del pedido." };
 
-  const total = subtotal + envio;
   return {
     value: {
       date, modo,
