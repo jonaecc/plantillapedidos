@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, PAGAR_EFECTIVO, efectivoOfrecido, exigeSena, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -374,10 +374,17 @@ function mostrarCheckout() {
     });
     if (cfg.minimo > 0 && sub < cfg.minimo) problemas.push(`La compra mínima es de ${money(cfg.minimo)} (te faltan ${money(cfg.minimo - sub)}).`);
 
-    const ahora = form.metodo ? upfront({ pago: { adelanto: cfg.adelanto } }, form.metodo, total) : 0;
+    // Qué se ofrece depende del tipo de pedido (retiro o envío) y de si ese pedido exige seña. Si exige seña,
+    // el efectivo no se ofrece; si ya estaba elegido, se vuelve a elegir
+    const cobro = { pago: { efectivo: cfg.efectivo, sena: cfg.sena } };
+    const pideSena = exigeSena(cobro, st.modo, total);
+    const metodos = cfg.metodos.filter((m) => m !== "efectivo" || efectivoOfrecido(cobro, st.modo, total));
+    if (form.metodo && !metodos.includes(form.metodo)) form.metodo = null;
+    if (!form.metodo && metodos.length === 1) form.metodo = metodos[0];
+    const ahora = form.metodo ? upfront(cobro, form.metodo, total, st.modo) : 0;
     const metodoBox = h("fieldset", { class: "metodos" }, h("legend", { text: "¿Cómo pagás?" }),
-      cfg.metodos.map((m) => {
-        const ad = upfront({ pago: { adelanto: cfg.adelanto } }, m, total);
+      metodos.map((m) => {
+        const ad = upfront(cobro, m, total, st.modo);
         const det = m === "mercadopago"
           ? (ad < total ? `Pagás ahora una seña de ${money(ad)} y el resto al ${st.modo === "envio" ? "recibir" : "retirar"}. Se confirma al instante.` : "Pagás ahora con tarjeta, débito o dinero en cuenta. Se confirma al instante.")
           : m === "transferencia"
@@ -385,8 +392,9 @@ function mostrarCheckout() {
             : `Pagás ${money(total)} al ${st.modo === "envio" ? "recibir" : "retirar"}.`;
         return h("label", { class: "metodo" },
           h("input", { type: "radio", name: "metodo", value: m, checked: form.metodo === m, onchange: () => { form.metodo = m; pintar(); } }),
-          h("span", {}, h("b", { text: m === "efectivo" ? cfg.efectivoLabel : METODO_LABEL[m] }), h("small", { text: det })));
-      }));
+          h("span", {}, h("b", { text: m === "efectivo" ? PAGAR_EFECTIVO[st.modo] : METODO_LABEL[m] }), h("small", { text: det })));
+      }),
+      cfg.efectivo?.[st.modo] && pideSena ? h("small", { class: "mini", text: `Para este pedido pedimos una seña, por eso no se puede pagar al ${st.modo === "envio" ? "recibir" : "retirar"}.` }) : null);
 
     const politica = cfg.politica
       ? h("div", { class: "politica" },

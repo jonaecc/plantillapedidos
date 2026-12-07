@@ -5,7 +5,7 @@ import { createWebhookHandler } from "../netlify/lib/mp-webhook.mjs";
 import { applyPayment, buildPreference, GRACE_MINUTES, listOrphans, parseRef, releaseExpired } from "../netlify/lib/mp.mjs";
 import { findOrder, readLedger } from "../netlify/lib/data.mjs";
 import { normalizeConfig, orderDays } from "../public/shared/rules.mjs";
-import { CONFIG, fakeStores, seed } from "./helpers.mjs";
+import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
 const FUT = orderDays(normalizeConfig(CONFIG).config).at(-1);
 const MIN = 60000;
@@ -63,7 +63,7 @@ test("pedido con Mercado Pago: queda pendiente, guarda el cupo y arma el cobro c
 });
 
 test("seña con Mercado Pago: cobra solo el porcentaje", async () => {
-  const { post, mp } = await setup({ pago: { adelanto: { modo: "sena", percent: 30 } } });
+  const { post, mp } = await setup({ pago: { sena: senaEn(30) } });
   const r = await post();
   assert.equal(mp.prefs[0].items[0].unit_price, 6000);
   assert.match(mp.prefs[0].items[0].title, /^Seña/);

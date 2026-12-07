@@ -77,7 +77,7 @@ export const releaseCapacity = (stores, date, need) => updateLedger(stores, date
 
 // ---------- Pedidos ----------
 export function buildOrder(value, cfg, { code, token, source = "web", now = Date.now(), pagado = 0 }) {
-  const adelanto = source === "web" ? upfront(cfg, value.metodo, value.total) : 0;
+  const adelanto = source === "web" ? upfront(cfg, value.metodo, value.total, value.modo) : 0;
   const pagadoOk = Math.max(0, Math.min(value.total, Math.round(Number(pagado) || 0)));
   return {
     code, token, created: now, source,

@@ -71,7 +71,14 @@ Cada día tiene un registro de lo ya tomado. Al crear, reprogramar o cancelar un
 
 ## Cobros
 
-En **Ajustes → Cobros** se elige qué se cobra al hacer el pedido (**el total** o una **seña** en porcentaje, redondeada a $100) y qué formas de pago se ofrecen. El resto se cobra al retirar.
+En **Ajustes → Cobros** se eligen los medios para cobrar online (Mercado Pago y/o transferencia) y, **por separado para pedidos de retiro y para envíos**, si se puede pagar en efectivo («Pagar al retirar» / «Pagar al recibir») y si se pide seña.
+
+- **Sin seña**: el cliente paga el total al pedir por Mercado Pago o transferencia, o en efectivo si ese tipo de pedido lo permite. En efectivo el pedido queda confirmado sin cobrar nada al pedir y se paga al retirar o recibir.
+- **Con seña**: se paga un porcentaje al pedir (redondeado a $100, mínimo $100) **solo por Mercado Pago o transferencia**; el pedido queda pendiente hasta que se acredita y el resto se cobra al retirar o recibir (el panel lo muestra como «Falta cobrar»). Si la seña se pide en todos los pedidos de ese tipo, no se ofrece pagar en efectivo, porque alcanzaría con elegirlo para saltearla. El panel desmarca esa opción sola, y una configuración guardada así se corrige al leerla.
+- **Seña desde un monto** (opcional): en *Pedir seña solo desde* se indica un monto. Los pedidos de ese tipo por debajo del monto funcionan como sin seña y, desde el monto, se exige seña y el efectivo deja de ofrecerse para ese pedido. Se compara con el total, envío incluido. Con `0` se pide siempre. Sirve, por ejemplo, para un negocio que vende cosas chicas y pedidos grandes por encargo.
+- La seña exige tener Mercado Pago o transferencia activados, y cada tipo de pedido activo necesita al menos una forma de pagar.
+
+La configuración vive en `pago.efectivo` (`{ retiro, envio }`) y `pago.sena` (`{ retiro, envio }`, cada una con `enabled`, `percent` y `desde`). Las configuraciones anteriores (una seña global en `pago.adelanto` y una sola casilla de efectivo) se convierten solas al leerlas. El servidor repite todas las comprobaciones, así que no se pueden saltear cambiando lo que manda el navegador. Los pedidos cargados a mano desde el panel no piden seña.
 
 ### Mercado Pago (automático)
 

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_CONFIG, addDays, applyToLedger, capacityError, dowOf, emptyLedger, franjasDelDia, metodosActivos, normalizeConfig,
+  DEFAULT_CONFIG, addDays, applyToLedger, capacityError, dowOf, efectivoOfrecido, emptyLedger, exigeSena, franjasDelDia, metodosActivos, normalizeConfig,
   normalizeProduct, normalizeProducts, orderDays, produccion, productBlock, remaining, todayAR, upfront, validateOrder, waDigits,
 } from "../public/shared/rules.mjs";
-import { CONFIG, PRODUCTS } from "./helpers.mjs";
+import { CONFIG, PRODUCTS, senaEn } from "./helpers.mjs";
 
 // Lunes 2 de marzo de 2026, 12:00 en Argentina
 const NOW = new Date("2026-03-02T12:00:00-03:00");
@@ -163,11 +163,111 @@ test("Mercado Pago solo se ofrece si está activado y además conectado", () => 
 
 test("upfront: total, seña redondeada a $100 y nada en efectivo", () => {
   const total = cfgOf();
-  const sena = cfgOf({ pago: { ...CONFIG.pago, adelanto: { modo: "sena", percent: 30 } } });
-  assert.equal(upfront(total, "mercadopago", 12345), 12345);
-  assert.equal(upfront(sena, "mercadopago", 12345), 3700);
-  assert.equal(upfront(sena, "transferencia", 100), 100);
-  assert.equal(upfront(sena, "efectivo", 50000), 0);
+  const sena = cfgOf({ pago: { ...CONFIG.pago, sena: senaEn(30) } });
+  assert.equal(upfront(total, "mercadopago", 12345, "retiro"), 12345);
+  assert.equal(upfront(sena, "mercadopago", 12345, "retiro"), 3700);
+  assert.equal(upfront(sena, "transferencia", 100, "envio"), 100);
+  assert.equal(upfront(sena, "efectivo", 50000, "retiro"), 0);
+  assert.equal(upfront(sena, "mercadopago", 0, "retiro"), 0);
+});
+
+test("la seña se configura por tipo de pedido: retiro y envío son independientes", () => {
+  const soloEnvio = cfgOf({ pago: { ...CONFIG.pago, sena: senaEn(30, { modos: ["envio"] }) } });
+  assert.equal(exigeSena(soloEnvio, "retiro", 20000), false);
+  assert.equal(exigeSena(soloEnvio, "envio", 20000), true);
+  assert.equal(upfront(soloEnvio, "transferencia", 20000, "retiro"), 20000);
+  assert.equal(upfront(soloEnvio, "transferencia", 20000, "envio"), 6000);
+  // El efectivo de retiro sigue ofrecido; el de envío no (ese tipo de pedido exige seña)
+  assert.equal(efectivoOfrecido(soloEnvio, "retiro", 20000), true);
+  assert.equal(efectivoOfrecido(soloEnvio, "envio", 20000), false);
+  assert.deepEqual(metodosActivos(soloEnvio, true, "retiro", 20000), ["transferencia", "efectivo"]);
+  assert.deepEqual(metodosActivos(soloEnvio, true, "envio", 20000), ["transferencia"]);
+  // Sin tipo de pedido: lista general (efectivo si algún tipo lo permite)
+  assert.deepEqual(metodosActivos(soloEnvio), ["transferencia", "efectivo"]);
+});
+
+test("pagar al recibir (envío) se puede desactivar sin tocar pagar al retirar", () => {
+  const c = cfgOf({ pago: { ...CONFIG.pago, efectivo: { retiro: true, envio: false } } });
+  assert.equal(efectivoOfrecido(c, "retiro", 5000), true);
+  assert.equal(efectivoOfrecido(c, "envio", 5000), false);
+  assert.equal(val(base({ metodo: "efectivo" }), { cfg: c }).error, undefined);
+  assert.match(val(base({ modo: "envio", direccion: "Mitre 456", metodo: "efectivo" }), { cfg: c, km: 2.5 }).error, /forma de pago/);
+  assert.equal(val(base({ modo: "envio", direccion: "Mitre 456", metodo: "transferencia" }), { cfg: c, km: 2.5 }).error, undefined);
+});
+
+test("normalizeConfig: lee la configuración anterior (seña global y una sola casilla de efectivo)", () => {
+  const vieja = (pago) => normalizeConfig({ ...structuredClone(CONFIG), pago: { transferencia: CONFIG.pago.transferencia, ...pago } }, { now: NOW }).config.pago;
+  // Seña global: pasa a pedirse en retiro y en envío, y el efectivo se corrige solo
+  const conSena = vieja({ adelanto: { modo: "sena", percent: 40 }, efectivo: { enabled: true, label: "Pago al retirar o recibir" } });
+  assert.deepEqual(conSena.sena, { retiro: { enabled: true, percent: 40, desde: 0 }, envio: { enabled: true, percent: 40, desde: 0 } });
+  assert.deepEqual(conSena.efectivo, { retiro: false, envio: false });
+  // Sin seña: el efectivo queda en los dos tipos de pedido
+  const sinSena = vieja({ adelanto: { modo: "total", percent: 50 }, efectivo: { enabled: true } });
+  assert.equal(sinSena.sena.retiro.enabled, false);
+  assert.deepEqual(sinSena.efectivo, { retiro: true, envio: true });
+  // Efectivo apagado en la configuración anterior: sigue apagado en los dos
+  assert.deepEqual(vieja({ efectivo: { enabled: false } }).efectivo, { retiro: false, envio: false });
+  // Sin configuración de pagos: efectivo en los dos y sin seña
+  const nueva = normalizeConfig({}, { now: NOW }).config.pago;
+  assert.deepEqual(nueva.efectivo, { retiro: true, envio: true });
+  assert.equal(nueva.sena.retiro.enabled || nueva.sena.envio.enabled, false);
+});
+
+test("normalizeConfig: con seña en todos los pedidos de un tipo, su efectivo se desactiva (no se puede saltear la seña)", () => {
+  const raw = (pago) => ({ ...structuredClone(CONFIG), pago: { ...CONFIG.pago, ...pago } });
+  const r = normalizeConfig(raw({ sena: senaEn(50, { modos: ["retiro"] }), efectivo: { retiro: true, envio: true } }), { strict: true, now: NOW });
+  assert.match(r.errors.join(), /Pagar al retirar/);
+  assert.deepEqual(r.config.pago.efectivo, { retiro: false, envio: true }, "el envío no pide seña: su efectivo no se toca");
+  // Una configuración ya guardada así se corrige sola, sin errores
+  const guardada = normalizeConfig(raw({ sena: senaEn(50), efectivo: { retiro: true, envio: true } }), { now: NOW });
+  assert.deepEqual(guardada.errors, []);
+  assert.deepEqual(metodosActivos(guardada.config, true, "retiro", 20000), ["transferencia"]);
+  assert.deepEqual(metodosActivos(guardada.config, true, "envio", 20000), ["transferencia"]);
+  // Bien configurada: sin errores
+  assert.deepEqual(normalizeConfig(raw({ sena: senaEn(50), efectivo: { retiro: false, envio: false } }), { strict: true, now: NOW }).errors, []);
+});
+
+test("normalizeConfig: la seña exige Mercado Pago o transferencia, y cada tipo de pedido necesita una forma de pagar", () => {
+  const raw = (pago) => ({ ...structuredClone(CONFIG), pago: { ...CONFIG.pago, transferencia: { enabled: false }, mp: { enabled: false }, ...pago } });
+  const r = normalizeConfig(raw({ sena: senaEn(50, { modos: ["envio"] }), efectivo: { retiro: true, envio: true } }), { strict: true, now: NOW });
+  assert.match(r.errors.join(), /seña en envíos/);
+  assert.equal(r.config.pago.sena.envio.enabled, false);
+  assert.deepEqual(r.config.pago.efectivo, { retiro: true, envio: true });
+  // Sin ninguna forma de pagar un tipo de pedido activo: se avisa y se reactiva su efectivo
+  const sin = normalizeConfig(raw({ efectivo: { retiro: false, envio: true } }), { strict: true, now: NOW });
+  assert.match(sin.errors.join(), /al menos una forma de pago para pedidos para retirar/);
+  assert.equal(sin.config.pago.efectivo.retiro, true);
+});
+
+test("seña condicional por tipo de pedido: solo se exige desde el monto indicado", () => {
+  const c = cfgOf({ pago: { ...CONFIG.pago, mp: { enabled: true }, sena: senaEn(30, { desde: 10000, modos: ["retiro"] }) } });
+  assert.equal(c.pago.sena.retiro.desde, 10000);
+  assert.deepEqual(c.pago.efectivo, { retiro: true, envio: true }, "con monto mínimo, el efectivo convive con la seña");
+  // Por debajo del monto: se paga como sin seña
+  assert.equal(exigeSena(c, "retiro", 9999), false);
+  assert.equal(upfront(c, "mercadopago", 9999, "retiro"), 9999);
+  assert.deepEqual(metodosActivos(c, true, "retiro", 9999), ["mercadopago", "transferencia", "efectivo"]);
+  // Desde el monto: seña, y el efectivo no se ofrece
+  assert.equal(exigeSena(c, "retiro", 10000), true);
+  assert.equal(upfront(c, "mercadopago", 10000, "retiro"), 3000);
+  assert.equal(upfront(c, "efectivo", 20000, "retiro"), 0);
+  assert.deepEqual(metodosActivos(c, true, "retiro", 20000), ["mercadopago", "transferencia"]);
+  // El envío no pide seña: el monto del retiro no le afecta
+  assert.equal(exigeSena(c, "envio", 50000), false);
+  assert.deepEqual(metodosActivos(c, true, "envio", 50000), ["mercadopago", "transferencia", "efectivo"]);
+  // Monto mínimo fuera de rango se limpia
+  const d = (x) => cfgOf({ pago: { ...CONFIG.pago, sena: senaEn(30, { desde: x }), efectivo: { retiro: false, envio: false } } }).pago.sena.retiro.desde;
+  assert.deepEqual([d(15000), d(-5), d("abc"), d(undefined)], [15000, 0, 0, 0]);
+});
+
+test("validateOrder: el efectivo se acepta o se rechaza según el tipo de pedido y su monto", () => {
+  const c = cfgOf({ pago: { ...CONFIG.pago, mp: { enabled: true }, sena: senaEn(30, { desde: 10000, modos: ["retiro"] }) } });
+  const medialunas = (qty, extra = {}) => base({ metodo: "efectivo", items: [{ pid: "pmedia01", qty }], ...extra });
+  assert.equal(val(medialunas(1), { cfg: c }).error, undefined); // $6.000 < $10.000
+  assert.match(val(medialunas(2), { cfg: c }).error, /seña/); // $12.000
+  assert.equal(val(base({ metodo: "transferencia", items: [{ pid: "pmedia01", qty: 2 }] }), { cfg: c }).error, undefined);
+  // En envío no se pide seña, así que el efectivo sigue disponible aunque el pedido sea grande
+  assert.equal(val(medialunas(2, { modo: "envio", direccion: "Mitre 456" }), { cfg: c, km: 2.5 }).error, undefined);
 });
 
 // ---------- Cupos ----------

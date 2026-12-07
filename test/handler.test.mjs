@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHandler, MAX_GEO_PER_IP_PER_DAY, MAX_PER_IP_PER_DAY } from "../netlify/lib/handler.mjs";
 import { createOrder, findOrder, loadConfig, loadProducts, readLedger, reserveCapacity } from "../netlify/lib/data.mjs";
 import { normalizeConfig, orderDays, validateOrder } from "../public/shared/rules.mjs";
-import { CONFIG, fakeStores, seed } from "./helpers.mjs";
+import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
 // Un día que siempre se puede pedir (el último de la ventana) y uno de mitad de la ventana
 const DIAS = orderDays(normalizeConfig(CONFIG).config);
@@ -69,7 +69,7 @@ test("pedido en efectivo: queda confirmado, con código y link de seguimiento si
 });
 
 test("transferencia: queda pendiente y recién ahí muestra alias y monto", async () => {
-  const { post } = await setup({ pago: { ...CONFIG.pago, adelanto: { modo: "sena", percent: 50 } } });
+  const { post } = await setup({ pago: { ...CONFIG.pago, sena: senaEn(50) } });
   const r = await post(pedido({ metodo: "transferencia", items: [torta(1)] }));
   assert.equal(r.status, 201);
   assert.equal(r.body.pedido.estado, "pendiente");
@@ -84,6 +84,37 @@ const MAPA = {
 };
 const geo = async (q) => MAPA[q] || null;
 const envio = (extra = {}) => pedido({ modo: "envio", direccion: "Ruta 40 km 3", ...extra });
+
+test("seña solo en envíos: retirar se paga al retirar; el envío exige seña por transferencia", async () => {
+  const { post } = await setup({ pago: { ...CONFIG.pago, sena: senaEn(30, { modos: ["envio"] }) } }, { geo });
+  let r = await post(pedido({ metodo: "efectivo", items: [torta(1)] }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.estado, "confirmado");
+  r = await post(envio({ metodo: "efectivo", items: [torta(1)] }));
+  assert.equal(r.status, 400, "con seña en todos los envíos, pagar al recibir no existe");
+  assert.match(r.body.error, /forma de pago/);
+  r = await post(envio({ metodo: "transferencia", items: [torta(1)] }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.estado, "pendiente");
+  assert.equal(r.body.pedido.total, 24000);
+  assert.equal(r.body.pedido.transferencia.amount, 7200);
+  assert.equal(r.body.pedido.pago.saldo, 24000);
+});
+
+test("pagar al recibir desactivado: el envío se paga online y el retiro sigue pudiendo pagarse al retirar", async () => {
+  const { post, get } = await setup({ pago: { ...CONFIG.pago, efectivo: { retiro: true, envio: false } } }, { geo });
+  const cfg = (await get("config")).body;
+  assert.deepEqual(cfg.efectivo, { retiro: true, envio: false });
+  assert.equal(cfg.sena.retiro.enabled, false);
+  let r = await post(envio({ metodo: "efectivo" }));
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /forma de pago/);
+  r = await post(envio({ metodo: "transferencia" }));
+  assert.equal(r.status, 201);
+  assert.equal(r.body.pedido.pago.adelanto, r.body.pedido.total, "sin seña se paga el total");
+  r = await post(pedido({ metodo: "efectivo" }));
+  assert.equal(r.status, 201);
+});
 
 test("envío por distancia: el servidor mide los km, cobra el tramo y guarda la dirección", async () => {
   const { post, stores } = await setup({}, { geo });

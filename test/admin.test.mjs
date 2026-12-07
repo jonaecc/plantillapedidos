@@ -5,7 +5,7 @@ import { createHandler } from "../netlify/lib/handler.mjs";
 import { createFotoHandler, imageType } from "../netlify/lib/fotos.mjs";
 import { findOrder, readLedger } from "../netlify/lib/data.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
-import { CONFIG, fakeStores, seed } from "./helpers.mjs";
+import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
 const PASS = "clave-super-larga-1234";
 const DIAS = orderDays(normalizeConfig(CONFIG).config);
@@ -102,7 +102,7 @@ test("estados: listo, y entregado/no retiró solo desde el día del pedido", asy
 });
 
 test("pagos: transferencia recibida confirma el pedido; cobrar todo deja saldo cero", async () => {
-  const { as, order } = await setup({ cfg: { pago: { ...CONFIG.pago, adelanto: { modo: "sena", percent: 50 } } } });
+  const { as, order } = await setup({ cfg: { pago: { ...CONFIG.pago, sena: senaEn(50) } } });
   const code = await order({ metodo: "transferencia" });
   let r = await as("GET", "resumen");
   assert.equal(r.body.pagosPendientes.length, 1);
