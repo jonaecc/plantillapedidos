@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, PAGAR_EFECTIVO, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -374,19 +374,32 @@ function mostrarCheckout() {
     });
     if (cfg.minimo > 0 && sub < cfg.minimo) problemas.push(`La compra mínima es de ${money(cfg.minimo)} (te faltan ${money(cfg.minimo - sub)}).`);
 
-    const ahora = form.metodo ? upfront({ pago: { adelanto: cfg.adelanto } }, form.metodo, total) : 0;
+    // Solo cambian las opciones que se ofrecen: dependen de lo que el vendedor configuró para este tipo de pedido
+    // (retiro o envío). Si la opción elegida deja de ofrecerse, se vuelve a elegir; si queda una sola, queda elegida.
+    const cobro = { pago: { efectivo: cfg.efectivo, sena: cfg.sena } };
+    const metodos = cfg.metodos.filter((m) => m !== "efectivo" || efectivoOfrecido(cobro, st.modo, total));
+    if (form.metodo && !metodos.includes(form.metodo)) form.metodo = null;
+    if (!form.metodo && metodos.length === 1) form.metodo = metodos[0];
+    const ahora = form.metodo ? upfront(cobro, form.metodo, total, st.modo) : 0;
     const metodoBox = h("fieldset", { class: "metodos" }, h("legend", { text: "¿Cómo pagás?" }),
-      cfg.metodos.map((m) => {
-        const ad = upfront({ pago: { adelanto: cfg.adelanto } }, m, total);
+      metodos.map((m) => {
+        const ad = upfront(cobro, m, total, st.modo);
+        const alRecibir = st.modo === "envio" ? "recibir" : "retirar";
         const det = m === "mercadopago"
-          ? (ad < total ? `Pagás ahora una seña de ${money(ad)} y el resto al ${st.modo === "envio" ? "recibir" : "retirar"}. Se confirma al instante.` : "Pagás ahora con tarjeta, débito o dinero en cuenta. Se confirma al instante.")
+          ? (ad < total ? `Pagás ahora una seña de ${money(ad)} y el resto al ${alRecibir}. Se confirma al instante.` : "Pagás ahora con tarjeta, débito o dinero en cuenta. Se confirma al instante.")
           : m === "transferencia"
-            ? (ad < total ? `Transferís una seña de ${money(ad)}. Te mostramos el alias al confirmar.` : "Te mostramos el alias al confirmar. El pedido queda confirmado cuando recibimos la transferencia.")
-            : `Pagás ${money(total)} al ${st.modo === "envio" ? "recibir" : "retirar"}.`;
+            ? (ad < total
+              ? `Transferís una seña de ${money(ad)} y el resto (${money(total - ad)}) lo pagás al ${alRecibir}. Te mostramos el alias al confirmar; el pedido queda confirmado cuando recibimos la transferencia.`
+              : `Transferís ${money(total)} ahora. Te mostramos el alias al confirmar; el pedido queda confirmado cuando recibimos la transferencia.`)
+            : st.modo === "envio"
+              ? `Pagás ${money(total)} en efectivo al recibir el pedido (contraentrega).`
+              : `Pagás ${money(total)} en efectivo al retirar.`;
         return h("label", { class: "metodo" },
           h("input", { type: "radio", name: "metodo", value: m, checked: form.metodo === m, onchange: () => { form.metodo = m; pintar(); } }),
-          h("span", {}, h("b", { text: m === "efectivo" ? cfg.efectivoLabel : METODO_LABEL[m] }), h("small", { text: det })));
-      }));
+          h("span", {}, h("b", { text: m === "efectivo" ? PAGAR_EFECTIVO[st.modo] : METODO_LABEL[m] }), h("small", { text: det })));
+      }),
+      // Si por la configuración del negocio no queda ninguna forma de pago (por ejemplo, Mercado Pago desconectado), no se deja al cliente sin explicación
+      metodos.length ? null : h("p", { class: "mini", text: "Por ahora este pedido no se puede pagar desde la web. Escribinos por WhatsApp y lo resolvemos." }));
 
     const politica = cfg.politica
       ? h("div", { class: "politica" },
@@ -395,7 +408,7 @@ function mostrarCheckout() {
       : null;
 
     go.textContent = form.metodo === "mercadopago" && ahora > 0 ? `Ir a pagar ${money(ahora)}` : "Confirmar pedido";
-    go.disabled = problemas.length > 0;
+    go.disabled = problemas.length > 0 || !metodos.length; // sin ninguna forma de pago no se puede confirmar
 
     fill(caja, 
       h("button", { type: "button", class: "volver", onclick: volver }, icon(IC.atras), "Seguir comprando"),
