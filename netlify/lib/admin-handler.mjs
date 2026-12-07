@@ -5,8 +5,10 @@ import {
 import { buscarDireccionGuardada } from "./geo.mjs";
 import { json, readJson } from "./http.mjs";
 import {
-  checkPassword, clearCookie, clearFails, hasSession, lockState, makeCookie, MAX_FAILS, panelEnabled, registerFail,
+  GLOBAL_2FA, checkPassword, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
+  MAX_FAILS, panelEnabled, registerFail, savePending, saveTwoFa,
 } from "./auth.mjs";
+import { newSecret, otpauthUrl, verifyCode } from "./totp.mjs";
 import {
   archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
   saveClientNote, saveConfig, saveProducts, CODE_RE,
@@ -21,7 +23,7 @@ import { deleteFoto, saveFoto } from "./fotos.mjs";
 export const CSRF_HEADER = "pedidos";
 const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
 
-export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null } = {}) {
+export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, twoFactorOff = false } = {}) {
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
   const { pedidos, limites } = stores;
 
@@ -30,6 +32,10 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
     const route = url.pathname.replace(/^\/api\/admin\/?/, "").replace(/\/$/, "");
     const m = req.method;
     const now = new Date();
+    // Segundo paso: ADMIN_2FA=off en Netlify lo apaga (para no quedarse afuera si se pierde el celular)
+    const guardado = await loadTwoFa(stores);
+    const twofa = twoFactorOff ? null : guardado;
+    const epoch = twofa ? String(twofa.since || 1) : "";
 
     // ---------- Login (único endpoint sin sesión) ----------
     if (route === "login" && m === "POST") {
@@ -45,16 +51,82 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
         const left = MAX_FAILS - (fails % MAX_FAILS);
         return json({ error: "Clave incorrecta.", ...(left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {}) }, 401);
       }
+      if (twofa) {
+        // Clave bien, falta el código de la app. Todavía no se borran los intentos fallidos.
+        const code = typeof body?.code === "string" ? body.code : "";
+        if (!code.trim()) return json({ need2fa: true, error: "Ingresá el código de tu app autenticadora." }, 401);
+        const global = await lockState(limites, GLOBAL_2FA);
+        if (global.locked) return json({ error: "Demasiados códigos incorrectos. Probá de nuevo más tarde.", retryAfter: global.retryAfter }, 429, { "retry-after": String(global.retryAfter) });
+        const step = verifyCode(twofa.secret, code, { now: now.getTime(), lastStep: twofa.lastStep ?? -1 });
+        if (step === null) {
+          await registerFail(limites, GLOBAL_2FA);
+          const { fails } = await registerFail(limites, context.ip);
+          const left = MAX_FAILS - (fails % MAX_FAILS);
+          return json({ need2fa: true, error: "Código incorrecto.", ...(left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {}) }, 401);
+        }
+        await saveTwoFa(stores, { ...twofa, lastStep: step }); // ese código ya no sirve otra vez
+        await clearFails(limites, GLOBAL_2FA);
+      }
       await clearFails(limites, context.ip);
-      return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret) });
+      return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret, now.getTime(), epoch) });
     }
 
     if (route === "logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": clearCookie() });
 
     // ---------- Todo lo demás exige sesión ----------
-    if (!panelEnabled(adminToken) || !hasSession(req, adminToken, sessionSecret)) return json({ error: "No autorizado." }, 401);
+    if (!panelEnabled(adminToken) || !hasSession(req, adminToken, sessionSecret, now.getTime(), epoch)) return json({ error: "No autorizado." }, 401);
     // Los cambios exigen un encabezado propio: bloquea pedidos armados desde otros sitios (CSRF)
     if (m !== "GET" && req.headers.get("x-requested-with") !== CSRF_HEADER) return json({ error: "Pedido no permitido." }, 403);
+
+    // ---------- Segundo paso (app autenticadora) ----------
+    if (route.startsWith("2fa")) {
+      // Algunos pedidos (como "iniciar") viajan sin cuerpo: se acepta vacío, pero nunca un JSON roto ni uno grande
+      let b = {};
+      if (m !== "GET") {
+        const raw = await req.text();
+        if (raw.length > 300) return json({ error: "Datos inválidos." }, 413);
+        if (raw.trim()) { try { b = JSON.parse(raw); } catch { return json({ error: "Datos inválidos." }, 400); } }
+      }
+      if (route === "2fa" && m === "GET") return json({ activo: !!guardado, apagado: !!(guardado && twoFactorOff) });
+      if (m !== "POST") return json({ error: "No encontrado." }, 404);
+      const salon = (await loadConfig(stores)).salon;
+      // Pedir o confirmar un código vale solo con la sesión; sacarlo exige además un código bueno y cuenta como intento
+      if (route === "2fa-iniciar") {
+        if (guardado) return json({ error: "El segundo paso ya está activado." }, 400);
+        const secret = newSecret();
+        await savePending(stores, secret, now.getTime());
+        return json({ ok: true, secret, uri: otpauthUrl(secret, "panel", salon || "Pedidos") });
+      }
+      const code = typeof b?.code === "string" ? b.code : "";
+      if (route === "2fa-activar") {
+        if (guardado) return json({ error: "El segundo paso ya está activado." }, 400);
+        const pend = await loadPending(stores, now.getTime());
+        if (!pend) return json({ error: "Pasaron más de 10 minutos. Empezá de nuevo." }, 400);
+        const step = verifyCode(pend.secret, code, { now: now.getTime() });
+        if (step === null) return json({ error: "Ese código no coincide. Revisá que la app muestre el de este negocio y probá con el siguiente." }, 400);
+        const nuevo = { secret: pend.secret, lastStep: step, since: now.getTime() };
+        await saveTwoFa(stores, nuevo);
+        await deletePending(stores);
+        // Las sesiones abiertas antes dejan de valer; esta sigue abierta con una cookie nueva
+        return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret, now.getTime(), String(nuevo.since)) });
+      }
+      if (route === "2fa-desactivar") {
+        if (!guardado) return json({ error: "El segundo paso no está activado." }, 400);
+        const lock = await lockState(limites, context.ip);
+        const global = await lockState(limites, GLOBAL_2FA);
+        if (lock.locked || global.locked) return json({ error: "Demasiados intentos. Probá de nuevo más tarde." }, 429);
+        const step = verifyCode(guardado.secret, code, { now: now.getTime(), lastStep: guardado.lastStep ?? -1 });
+        if (step === null) {
+          await registerFail(limites, GLOBAL_2FA);
+          await registerFail(limites, context.ip);
+          return json({ error: "Código incorrecto." }, 400);
+        }
+        await deleteTwoFa(stores);
+        await clearFails(limites, GLOBAL_2FA);
+        return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret, now.getTime(), "") });
+      }
+      return json({ error: "No encontrado." }, 404);
+    }
 
     // Fotos: el cuerpo es la imagen, no JSON
     if (route === "foto" && m === "POST") {

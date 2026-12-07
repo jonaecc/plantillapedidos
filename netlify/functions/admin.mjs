@@ -19,5 +19,6 @@ export default async (req, context) => {
     oauth,
     mailer: makeMailer({ apiKey: Netlify.env.get("RESEND_API_KEY") || "", from: Netlify.env.get("MAIL_FROM") || "" }),
     siteUrl: Netlify.env.get("SITE_URL") || Netlify.env.get("URL") || "",
+    twoFactorOff: Netlify.env.get("ADMIN_2FA") === "off", // interruptor de emergencia del segundo paso
   })(req, context);
 };

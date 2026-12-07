@@ -1,5 +1,6 @@
 // Capa de datos: configuración, productos, pedidos (activos y archivados), cupos por día y clientes.
 // stores = makeStores(getStore) (Netlify Blobs, o un reemplazo igual en los tests).
+import { timingSafeEqual } from "node:crypto";
 import {
   DEFAULT_CONFIG, DEFAULT_PRODUCTS, addDays, applyToLedger, capacityError, emptyLedger, needOf, normalizeConfig,
   normalizeProducts, randomId, todayAR, upfront, waDigits,
@@ -32,6 +33,11 @@ export const TOKEN_RE = /^[a-km-np-z2-9]{16}$/;
 export const KEY_RE = /^\d{4}-\d{2}-\d{2}_[A-HJKMNP-Z2-9]{6}$/;
 const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => CODE_ALFA[b % CODE_ALFA.length]).join("");
 export const orderKey = (date, code) => `${date}_${code}`;
+// Compara la clave secreta de un pedido sin que el tiempo de respuesta delate cuántas letras coinciden
+export const tokenOk = (guardado, recibido) => {
+  const a = Buffer.from(String(guardado ?? "")), b = Buffer.from(String(recibido ?? ""));
+  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+};
 
 // El índice "codigos" dice dónde está cada pedido (sirve para el link de seguimiento y para Mercado Pago)
 const setIndex = (stores, code, key, archived) => stores.codigos.setJSON(code, { key, archived });

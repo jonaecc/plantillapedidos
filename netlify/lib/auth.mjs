@@ -23,16 +23,17 @@ function secretFor(adminToken, sessionSecret) {
     ? sessionSecret
     : createHmac("sha256", adminToken).update("pedidos-session-key").digest("hex");
 }
-const sign = (secret, exp) => b64(createHmac("sha256", secret).update(`v1.${exp}`).digest());
+// "epoch" cambia cuando se activa o desactiva el segundo paso: todas las sesiones abiertas antes dejan de valer.
+const sign = (secret, exp, epoch = "") => b64(createHmac("sha256", secret).update(epoch ? `v1.${exp}.${epoch}` : `v1.${exp}`).digest());
 
-export function makeCookie(adminToken, sessionSecret, now = Date.now()) {
+export function makeCookie(adminToken, sessionSecret, now = Date.now(), epoch = "") {
   const exp = Math.floor(now / 1000) + SESSION_SECONDS;
-  const value = `${exp}.${sign(secretFor(adminToken, sessionSecret), exp)}`;
+  const value = `${exp}.${sign(secretFor(adminToken, sessionSecret), exp, epoch)}`;
   return `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/admin; Max-Age=${SESSION_SECONDS}`;
 }
 export const clearCookie = () => `${COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/api/admin; Max-Age=0`;
 
-export function hasSession(req, adminToken, sessionSecret, now = Date.now()) {
+export function hasSession(req, adminToken, sessionSecret, now = Date.now(), epoch = "") {
   if (!panelEnabled(adminToken)) return false;
   const raw = (req.headers.get("cookie") || "")
     .split(";")
@@ -42,7 +43,7 @@ export function hasSession(req, adminToken, sessionSecret, now = Date.now()) {
   const [exp, sig] = raw.slice(COOKIE.length + 1).split(".");
   if (!/^\d+$/.test(exp || "") || !sig) return false;
   if (Number(exp) * 1000 < now) return false;
-  return safeEq(sig, sign(secretFor(adminToken, sessionSecret), exp));
+  return safeEq(sig, sign(secretFor(adminToken, sessionSecret), exp, epoch));
 }
 
 // ---------- Bloqueo por intentos fallidos (por dispositivo/red, no por cuenta: así nadie puede dejar afuera a quien administra el negocio) ----------
@@ -66,3 +67,20 @@ export async function registerFail(limites, ip, now = Date.now()) {
 }
 
 export const clearFails = (limites, ip) => limites.delete(lockKey(ip));
+
+// ---------- Segundo paso (app autenticadora) ----------
+// La clave del segundo paso se guarda en el servidor (almacén "config"). Mientras se está activando, queda 10 minutos "pendiente".
+export const GLOBAL_2FA = "__codigos_2fa__"; // contador de códigos mal escritos de TODAS las conexiones juntas
+const PENDING_KEY = "twofa_pending";
+export const loadTwoFa = async (stores) => {
+  const r = await stores.config.get("twofa", { type: "json" });
+  return r && typeof r.secret === "string" && r.secret ? r : null;
+};
+export const saveTwoFa = (stores, rec) => stores.config.setJSON("twofa", rec);
+export const deleteTwoFa = (stores) => stores.config.delete("twofa");
+export const savePending = (stores, secret, now = Date.now()) => stores.limites.setJSON(PENDING_KEY, { secret, exp: now + 10 * 60 * 1000 });
+export const loadPending = async (stores, now = Date.now()) => {
+  const r = await stores.limites.get(PENDING_KEY, { type: "json" });
+  return r && r.exp > now && typeof r.secret === "string" ? r : null;
+};
+export const deletePending = (stores) => stores.limites.delete(PENDING_KEY);

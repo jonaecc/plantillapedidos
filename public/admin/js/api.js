@@ -45,5 +45,9 @@ export const api = {
   recordatorioPrueba: () => call("POST", "recordatorio-prueba"),
   mpConectar: () => call("POST", "mp-conectar"),
   mpDesconectar: () => call("POST", "mp-desconectar"),
+  dosPasos: () => call("GET", "2fa"),
+  dosPasosIniciar: () => call("POST", "2fa-iniciar"),
+  dosPasosActivar: (code) => call("POST", "2fa-activar", { code }),
+  dosPasosDesactivar: (code) => call("POST", "2fa-desactivar", { code }),
   descartarPago: (paymentId) => call("POST", "pago-huerfano", { paymentId }),
 };

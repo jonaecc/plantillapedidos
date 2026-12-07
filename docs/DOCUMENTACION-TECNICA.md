@@ -146,6 +146,7 @@ Sin dominio verificado, Resend solo entrega al correo con el que te registraste.
 2. En Netlify: **Add new project → Import a Git repository**. La configuración sale de `netlify.toml` (el deploy corre `node scripts/personalizar.mjs` y publica la carpeta `dist`).
 3. Variables (**Project configuration → Environment variables**, como secretas):
    - `ADMIN_TOKEN` = clave larga y única (mínimo 16 caracteres). Es la clave del panel.
+   - `ADMIN_2FA` (opcional, solo emergencias) = `off` apaga el segundo paso si se pierde el celular.
    - `SESSION_SECRET` (opcional) = otro texto largo para firmar las sesiones. Si no está, se usa la clave del panel.
    - `MP_CLIENT_ID` y `MP_CLIENT_SECRET` (aplicación compartida) **o** `MP_ACCESS_TOKEN` (cuenta propia). Ver *Cobros*.
    - `SITE_URL` (opcional) = dirección pública del sitio, si usás dominio propio.
@@ -168,6 +169,7 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 
 - **Sesión:** cookie `HttpOnly`, `Secure`, `SameSite=Strict`, válida 12 horas y solo enviada a `/api/admin`. Cambiar la clave cierra todas las sesiones.
 - **Bloqueo por intentos:** tras 5 claves incorrectas, 15 minutos de bloqueo que se duplican en cada nueva tanda (máximo 24 h), por red/dispositivo. Mensaje de error genérico.
+- **Segundo paso con app autenticadora (opcional):** en **Ajustes → Seguridad al ingresar** se activa con Google Authenticator (o similar). Después del login hace falta un código de 6 números que cambia cada 30 segundos (estándar TOTP, `netlify/lib/totp.mjs`, sin dependencias). Un código no sirve dos veces, los códigos mal escritos cuentan para el bloqueo (por conexión y en total) y activarlo o desactivarlo cierra las demás sesiones abiertas. La clave del segundo paso se guarda en el servidor (almacén `config`, clave `twofa`) y nunca llega al navegador después de activarlo. **Si se pierde el celular:** en Netlify cargá `ADMIN_2FA` = `off`, volvé a publicar y se entra solo con la clave; después se vuelve a activar.
 - **Protección CSRF:** los cambios exigen un encabezado propio además de la cookie `SameSite`.
 - El servidor recalcula todo: precios, recargos, envío, seña, días, franjas y cupos. Lo que manda el navegador (por ejemplo un precio) no se usa.
 - Cupos con escritura atómica: dos compras simultáneas nunca superan el cupo.
@@ -176,6 +178,7 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 - Fotos: solo imágenes reales y con tamaño máximo; se sirven como imagen, nunca como página.
 - Todo el texto de clientes se muestra como texto (nunca como HTML) y la CSP bloquea scripts y estilos externos.
 - Cabeceras: CSP estricta, anti-clickjacking, HSTS, sin permisos de cámara/ubicación, panel sin indexar y sin caché.
+- Las claves de pedido se comparan en tiempo constante, y un precio inválido en el panel se rechaza (no se guarda como $0).
 - Campo trampa anti-bots, límite de tamaño en las peticiones, 40 peticiones por minuto por visitante y tope de 5 pedidos por día desde la misma red (se guarda un hash, no la IP). Se cambia con `MAX_PER_IP_PER_DAY` en `netlify/lib/handler.mjs`.
 - Fechas en hora de Argentina, sin depender del reloj del celular ni del servidor.
 

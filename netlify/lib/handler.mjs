@@ -4,7 +4,7 @@ import {
   distanciaKm, envioMaxKm, isDateKey, kmTxt, metodosActivos, modosActivos, orderDays, remaining, text, todayAR, tramoPara, validateOrder,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "./http.mjs";
-import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger } from "./data.mjs";
+import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger, tokenOk } from "./data.mjs";
 import { buscarDireccionGuardada } from "./geo.mjs";
 import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
 
@@ -125,7 +125,7 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = 
           } catch { /* si Mercado Pago no responde, se muestra el estado guardado */ }
         }
         const found = await findOrder(stores, ref.code);
-        if (!found || found.rec.token !== ref.token) return json({ error: "No encontramos ese pedido." }, 404);
+        if (!found || !tokenOk(found.rec.token, ref.token)) return json({ error: "No encontramos ese pedido." }, 404);
         return json(publicOrder(found, cfg));
       }
 

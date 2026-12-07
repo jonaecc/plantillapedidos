@@ -287,6 +287,9 @@ export function normalizeProduct(raw, { strict = false } = {}) {
   const err = (m) => strict && errors.push(m);
   const n = text(r.n, 60);
   if (n.length < 2) err("El producto necesita un nombre de al menos 2 letras.");
+  // Un precio inválido no se guarda como $0 en silencio (el producto saldría gratis): se avisa
+  const precioOk = r.price == null || r.price === "" || (Number.isFinite(Number(r.price)) && Number(r.price) >= 0 && Number(r.price) <= 100_000_000);
+  if (!precioOk) err("El precio no es válido. Escribí solo números, entre 0 y 100.000.000.");
 
   const opciones = [];
   for (const g of Array.isArray(r.opciones) ? r.opciones.slice(0, 4) : []) {

@@ -21,6 +21,7 @@ export async function render(root, ctx) {
     history.replaceState(null, "", location.pathname + location.hash);
   }
   const d = structuredClone(cfg);
+  const dos = await api.dosPasos().catch(() => null); // si falla, la sección de seguridad se oculta y el resto sigue andando
 
   // Piezas de formulario atadas a un objeto
   const campo = (label, input, ayuda) => h("label", { class: "field" }, h("span", { text: label }), input, ayuda ? h("small", { text: ayuda }) : null);
@@ -235,6 +236,53 @@ export async function render(root, ctx) {
     check(r, "enabled", "Recibir cada día un correo con lo que hay que preparar y entregar mañana", () => (bloqueAviso.hidden = !r.enabled)),
     bloqueAviso);
 
+  // ---------- Seguridad: segundo paso al ingresar (app autenticadora) ----------
+  // Se activa y se desactiva al instante: no depende del botón "Guardar cambios".
+  const segBox = h("div");
+  const agrupar = (s) => s.replace(/(.{4})/g, "$1 ").trim();
+  const campoCodigo = () => h("input", { type: "text", inputmode: "numeric", maxlength: "7", autocomplete: "one-time-code", placeholder: "123456", "aria-label": "Código de 6 números de tu app" });
+  const pintarSeg = (estado, pasos = null) => {
+    if (estado.activo) {
+      const codigo = campoCodigo();
+      const quitar2 = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Desactivar", onclick: async (e) => {
+        e.target.disabled = true;
+        try { await api.dosPasosDesactivar(codigo.value); toast("Segundo paso desactivado"); pintarSeg(await api.dosPasos()); } catch (x) { toast(x.message, true); e.target.disabled = false; }
+      } });
+      fill(segBox,
+        h("p", { class: "ok-note", text: "✅ Activado: para entrar se pide tu clave y un código de tu app autenticadora." }),
+        estado.apagado ? h("div", { class: "alert" }, h("b", { text: "Está apagado desde Netlify" }), h("p", { text: "La variable ADMIN_2FA vale “off”, así que hoy se entra solo con la clave. Para volver a pedir el código, borrá esa variable en Netlify y volvé a publicar." })) : null,
+        h("p", { class: "mini", text: "Si perdés el celular: en Netlify → Environment variables cargá ADMIN_2FA con el valor off, volvé a publicar el sitio y vas a poder entrar solo con la clave. Después lo activás de nuevo." }),
+        campo("Para desactivarlo, escribí el código actual", codigo), h("div", { class: "btn-row" }, quitar2));
+      return;
+    }
+    if (!pasos) {
+      fill(segBox,
+        h("p", { text: "Hoy se entra al panel solo con la clave. Con el segundo paso, además hace falta un código de 6 números que cambia cada 30 segundos en tu celular. Aunque alguien consiga tu clave, no puede entrar." }),
+        h("div", { class: "btn-row" }, h("button", { class: "btn btn--sm", type: "button", text: "Activar segundo paso", onclick: async (e) => {
+          e.target.disabled = true;
+          try { pintarSeg(estado, await api.dosPasosIniciar()); } catch (x) { toast(x.message, true); e.target.disabled = false; }
+        } })));
+      return;
+    }
+    const codigo = campoCodigo();
+    fill(segBox,
+      h("ol", { class: "pasos" },
+        h("li", { text: "Instalá en tu celular Google Authenticator (o Microsoft Authenticator, Authy)." }),
+        h("li", {}, "En la app tocá “+” y elegí “Ingresar clave de configuración”. Si estás entrando desde el mismo celular, tocá ", h("a", { href: pasos.uri, text: "abrir en mi app" }), "."),
+        h("li", { text: "Como clave escribí este código (tipo: basada en tiempo):" })),
+      h("code", { class: "copy-code", text: agrupar(pasos.secret) }),
+      h("p", { class: "mini", text: "Guardala en un lugar seguro. Quien tenga esta clave puede generar tus códigos." }),
+      campo("Escribí el código de 6 números que muestra la app", codigo),
+      h("div", { class: "btn-row" },
+        h("button", { class: "btn btn--sm", type: "button", text: "Confirmar y activar", onclick: async (e) => {
+          e.target.disabled = true;
+          try { await api.dosPasosActivar(codigo.value); toast("Segundo paso activado"); pintarSeg(await api.dosPasos()); } catch (x) { toast(x.message, true); e.target.disabled = false; }
+        } }),
+        h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Cancelar", onclick: () => pintarSeg(estado) })));
+  };
+  if (dos) pintarSeg(dos);
+  const seccionSeguridad = dos ? h("section", { class: "card" }, h("h2", { text: "Seguridad al ingresar" }), segBox) : null;
+
   const guardar = h("button", { class: "btn btn--primary", type: "button", text: "Guardar cambios", onclick: async () => {
     guardar.disabled = true;
     try {
@@ -248,6 +296,6 @@ export async function render(root, ctx) {
   fill(root, 
     h("h1", { text: "Ajustes" }),
     h("p", { class: "lead", text: "Lo que cambies acá se ve enseguida en tu tienda. Los productos se cargan en la pestaña Productos." }),
-    seccionTienda, seccionDias, seccionEntrega, seccionCobros, seccionPolitica, seccionAviso,
+    seccionTienda, seccionDias, seccionEntrega, seccionCobros, seccionPolitica, seccionAviso, seccionSeguridad,
     h("div", { class: "savebar" }, guardar));
 }

@@ -21,6 +21,8 @@
   <input class="vh" type="text" name="username" value="panel" autocomplete="username" tabindex="-1" aria-hidden="true">
   <label class="field"><span>Clave</span>
     <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <label class="field" id="code-box" hidden><span>Código de tu app autenticadora</span>
+    <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code"></label>
   <div class="err" id="err" role="alert" aria-live="polite"></div>
   <button class="btn btn--block" id="go" type="submit">Entrar</button>
 </form>

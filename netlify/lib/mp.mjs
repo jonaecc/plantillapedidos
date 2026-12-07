@@ -1,7 +1,7 @@
 // Cobro con Mercado Pago (Checkout Pro): el total del pedido o una seña, según Ajustes.
 // Regla de oro: un pago NUNCA se da por bueno por lo que diga un aviso o la URL de retorno. Siempre se consulta
 // a la API de Mercado Pago con nuestra clave privada y se compara estado, moneda, monto y referencia.
-import { archiveOrder, findOrder, loadConfig, loadProducts, reviveOrder, CODE_RE, TOKEN_RE } from "./data.mjs";
+import { archiveOrder, findOrder, loadConfig, loadProducts, reviveOrder, CODE_RE, TOKEN_RE, tokenOk } from "./data.mjs";
 
 export const GRACE_MINUTES = 10; // margen extra antes de liberar un pedido sin pagar (por si el aviso de pago demora)
 
@@ -112,7 +112,7 @@ export async function applyPayment(stores, pay, now = Date.now()) {
   const amountOk = (rec) => pay.currency_id === "ARS" && Math.abs(Number(pay.transaction_amount) - rec.pago.adelanto) < 0.01;
 
   const found = await findOrder(stores, ref.code);
-  const valid = found && found.rec.token === ref.token && found.rec.pago?.metodo === "mercadopago";
+  const valid = found && tokenOk(found.rec.token, ref.token) && found.rec.pago?.metodo === "mercadopago";
 
   if (valid && !found.archived) {
     const { key, rec } = found;
