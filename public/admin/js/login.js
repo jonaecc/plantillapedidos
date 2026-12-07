@@ -16,16 +16,31 @@ $("f").addEventListener("submit", async (e) => {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-requested-with": "pedidos" },
-      body: JSON.stringify({ password: $("pw").value }),
+      body: JSON.stringify({ password: $("pw").value, code: $("code").value }),
     });
     const j = await r.json().catch(() => ({}));
     if (r.ok) return location.replace("/admin/"); // entra de verdad al panel
+    if (j.need2fa) {
+      // La clave estaba bien: falta el código de la app. Se conserva la clave escrita.
+      $("code-box").hidden = false;
+      $("pw").readOnly = true;
+      document.querySelector(".sub").textContent = "Abrí tu app autenticadora y escribí el código de 6 números.";
+      err.textContent = j.error && j.error !== "Ingresá el código de tu app autenticadora." ? j.error + (j.warn ? " " + j.warn : "") : "";
+      $("code").value = "";
+      $("code").focus();
+      return;
+    }
     if (r.status === 429) {
       const min = Math.max(1, Math.ceil((j.retryAfter || 900) / 60));
       err.textContent = `Demasiados intentos. Esperá ${min} minuto${min > 1 ? "s" : ""} y probá de nuevo.`;
     } else {
       err.textContent = (j.error || "No pudimos entrar.") + (j.warn ? " " + j.warn : "");
     }
+    // Cualquier otro error (bloqueo, sin conexión del servidor): se vuelve a empezar desde la clave
+    $("pw").readOnly = false;
+    $("code-box").hidden = true;
+    $("code").value = "";
+    document.querySelector(".sub").textContent = "Ingresá tu clave para ver los pedidos.";
     $("pw").value = "";
     $("pw").focus();
   } catch {

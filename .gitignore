@@ -1,0 +1,8 @@
+# Nunca se suben: claves, dependencias y lo que genera cada deploy
+.env
+.env.*
+node_modules/
+dist/
+.netlify/
+*.log
+.DS_Store
