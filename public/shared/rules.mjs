@@ -184,16 +184,12 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
   if (retiro.enabled && retiro.direccion.length < 3) err("Cargá la dirección de retiro.");
 
   // Pagos
-  const p = obj(r.pago), tr = obj(p.transferencia), ef = obj(p.efectivo), mp = obj(p.mp), sn = obj(p.sena), ad = obj(p.adelanto);
-  // Compatibilidad con la configuración anterior: una sola casilla de efectivo y una seña global (pago.adelanto)
-  const efectivoDe = (modo) => (!r.pago ? true : ef[modo] !== undefined ? ef[modo] === true : ef.enabled === true);
+  const p = obj(r.pago), tr = obj(p.transferencia), ef = obj(p.efectivo), mp = obj(p.mp), sn = obj(p.sena);
+  // Efectivo y seña van por tipo de pedido (retiro / envío); lo que falte toma el valor predeterminado
+  const efectivoDe = (modo) => (ef[modo] === undefined ? d.pago.efectivo[modo] : ef[modo] === true);
   const senaDe = (modo) => {
     const s = obj(sn[modo]);
-    return {
-      enabled: p.sena ? s.enabled === true : ad.modo === "sena",
-      percent: int(p.sena ? s.percent : ad.percent, 5, 100, d.pago.sena[modo].percent),
-      desde: int(s.desde, 0, 10_000_000, 0),
-    };
+    return { enabled: s.enabled === true, percent: int(s.percent, 5, 100, d.pago.sena[modo].percent), desde: int(s.desde, 0, 10_000_000, 0) };
   };
   const alias = text(tr.alias, 20), cbu = String(tr.cbu ?? "").replace(/\D/g, "");
   const pago = {

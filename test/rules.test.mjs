@@ -30,7 +30,7 @@ test("normalizeConfig estricto: detecta datos que romperían la tienda", () => {
   assert.match(errs({ envio: { ...CONFIG.envio, tramos: [] } }).join(), /tramo/);
   assert.match(errs({ envio: { ...CONFIG.envio, origen: null } }).join(), /ubicá la dirección de tu local/);
   assert.match(errs({ retiro: { enabled: false }, envio: { enabled: false } }).join(), /retiro, el envío/);
-  assert.match(errs({ pago: { mp: { enabled: false }, transferencia: { enabled: false }, efectivo: { enabled: false } } }).join(), /forma de pago/);
+  assert.match(errs({ pago: { mp: { enabled: false }, transferencia: { enabled: false }, efectivo: { retiro: false, envio: false } } }).join(), /forma de pago/);
   assert.match(errs({ pago: { ...CONFIG.pago, transferencia: { enabled: true, alias: "a b" } } }).join(), /alias/);
   assert.match(errs({ pago: { ...CONFIG.pago, transferencia: { enabled: true, cbu: "123" } } }).join(), /CBU/);
   assert.match(errs({ reminders: { enabled: true, email: "no-es-correo" } }).join(), /correo/);
@@ -195,22 +195,18 @@ test("pagar al recibir (envío) se puede desactivar sin tocar pagar al retirar",
   assert.equal(val(base({ modo: "envio", direccion: "Mitre 456", metodo: "transferencia" }), { cfg: c, km: 2.5 }).error, undefined);
 });
 
-test("normalizeConfig: lee la configuración anterior (seña global y una sola casilla de efectivo)", () => {
-  const vieja = (pago) => normalizeConfig({ ...structuredClone(CONFIG), pago: { transferencia: CONFIG.pago.transferencia, ...pago } }, { now: NOW }).config.pago;
-  // Seña global: pasa a pedirse en retiro y en envío, y el efectivo se corrige solo
-  const conSena = vieja({ adelanto: { modo: "sena", percent: 40 }, efectivo: { enabled: true, label: "Pago al retirar o recibir" } });
-  assert.deepEqual(conSena.sena, { retiro: { enabled: true, percent: 40, desde: 0 }, envio: { enabled: true, percent: 40, desde: 0 } });
-  assert.deepEqual(conSena.efectivo, { retiro: false, envio: false });
-  // Sin seña: el efectivo queda en los dos tipos de pedido
-  const sinSena = vieja({ adelanto: { modo: "total", percent: 50 }, efectivo: { enabled: true } });
-  assert.equal(sinSena.sena.retiro.enabled, false);
-  assert.deepEqual(sinSena.efectivo, { retiro: true, envio: true });
-  // Efectivo apagado en la configuración anterior: sigue apagado en los dos
-  assert.deepEqual(vieja({ efectivo: { enabled: false } }).efectivo, { retiro: false, envio: false });
-  // Sin configuración de pagos: efectivo en los dos y sin seña
+test("normalizeConfig: efectivo y seña van por tipo de pedido y lo que falta toma el valor predeterminado", () => {
+  // Sin configuración de pagos: efectivo en los dos tipos de pedido y sin seña
   const nueva = normalizeConfig({}, { now: NOW }).config.pago;
   assert.deepEqual(nueva.efectivo, { retiro: true, envio: true });
-  assert.equal(nueva.sena.retiro.enabled || nueva.sena.envio.enabled, false);
+  assert.deepEqual(nueva.sena, { retiro: { enabled: false, percent: 50, desde: 0 }, envio: { enabled: false, percent: 50, desde: 0 } });
+  // Solo se indica uno de los dos: el otro queda como viene por defecto
+  const parcial = normalizeConfig({ ...structuredClone(CONFIG), pago: { ...CONFIG.pago, efectivo: { retiro: false } } }, { now: NOW }).config.pago;
+  assert.deepEqual(parcial.efectivo, { retiro: false, envio: true });
+  // Los campos viejos (efectivo.enabled, adelanto) ya no se leen
+  const viejo = normalizeConfig({ ...structuredClone(CONFIG), pago: { transferencia: CONFIG.pago.transferencia, adelanto: { modo: "sena", percent: 40 }, efectivo: { enabled: false } } }, { now: NOW }).config.pago;
+  assert.equal(viejo.sena.retiro.enabled, false);
+  assert.deepEqual(viejo.efectivo, { retiro: true, envio: true });
 });
 
 test("normalizeConfig: con seña en todos los pedidos de un tipo, su efectivo se desactiva (no se puede saltear la seña)", () => {

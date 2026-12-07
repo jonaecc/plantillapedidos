@@ -78,7 +78,7 @@ En **Ajustes → Cobros** se eligen los medios para cobrar online (Mercado Pago 
 - **Seña desde un monto** (opcional): en *Pedir seña solo desde* se indica un monto. Los pedidos de ese tipo por debajo del monto funcionan como sin seña y, desde el monto, se exige seña y el efectivo deja de ofrecerse para ese pedido. Se compara con el total, envío incluido. Con `0` se pide siempre. Sirve, por ejemplo, para un negocio que vende cosas chicas y pedidos grandes por encargo.
 - La seña exige tener Mercado Pago o transferencia activados, y cada tipo de pedido activo necesita al menos una forma de pagar.
 
-La configuración vive en `pago.efectivo` (`{ retiro, envio }`) y `pago.sena` (`{ retiro, envio }`, cada una con `enabled`, `percent` y `desde`). Las configuraciones anteriores (una seña global en `pago.adelanto` y una sola casilla de efectivo) se convierten solas al leerlas. El servidor repite todas las comprobaciones, así que no se pueden saltear cambiando lo que manda el navegador. Los pedidos cargados a mano desde el panel no piden seña.
+La configuración vive en `pago.efectivo` (`{ retiro, envio }`) y `pago.sena` (`{ retiro, envio }`, cada una con `enabled`, `percent` y `desde`). El servidor repite todas las comprobaciones, así que no se pueden saltear cambiando lo que manda el navegador. Los pedidos cargados a mano desde el panel no piden seña.
 
 ### Mercado Pago (automático)
 

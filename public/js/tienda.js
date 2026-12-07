@@ -381,6 +381,8 @@ function mostrarCheckout() {
     const metodos = cfg.metodos.filter((m) => m !== "efectivo" || efectivoOfrecido(cobro, st.modo, total));
     if (form.metodo && !metodos.includes(form.metodo)) form.metodo = null;
     if (!form.metodo && metodos.length === 1) form.metodo = metodos[0];
+    // Sin ninguna forma de pago disponible (por ejemplo, seña obligatoria y Mercado Pago sin conectar): se explica y no se deja confirmar
+    if (!metodos.length) problemas.push("Por ahora no podemos tomar este pedido desde la web. Escribinos por WhatsApp y lo coordinamos.");
     const ahora = form.metodo ? upfront(cobro, form.metodo, total, st.modo) : 0;
     const metodoBox = h("fieldset", { class: "metodos" }, h("legend", { text: "¿Cómo pagás?" }),
       metodos.map((m) => {
@@ -394,6 +396,7 @@ function mostrarCheckout() {
           h("input", { type: "radio", name: "metodo", value: m, checked: form.metodo === m, onchange: () => { form.metodo = m; pintar(); } }),
           h("span", {}, h("b", { text: m === "efectivo" ? PAGAR_EFECTIVO[st.modo] : METODO_LABEL[m] }), h("small", { text: det })));
       }),
+      !metodos.length && cfg.waNumber ? h("a", { class: "btn btn--ghost", href: waLink("Hola! Quería hacer un pedido y no pude pagarlo desde la web."), target: "_blank", rel: "noopener noreferrer", text: "Escribir por WhatsApp" }) : null,
       cfg.efectivo?.[st.modo] && pideSena ? h("small", { class: "mini", text: `Para este pedido pedimos una seña, por eso no se puede pagar al ${st.modo === "envio" ? "recibir" : "retirar"}.` }) : null);
 
     const politica = cfg.politica
