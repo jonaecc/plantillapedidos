@@ -108,8 +108,8 @@ export const DEFAULT_CONFIG = {
   cupoDia: 0, // pedidos por día (0 = sin límite)
   minimo: 0, // compra mínima en pesos (0 = sin mínimo)
   retiro: { enabled: true, direccion: NEGOCIO.direccionRetiro, nota: "" },
-  // Envío por distancia: origen = ubicación del local; tramos = hasta cuántos km y cuánto cuesta (el último tramo es el límite)
-  envio: { enabled: false, origen: null, tramos: [], gratisDesde: 0, nota: "" },
+  // Envío: metodo "barrios" (lista de barrios con su precio) o "distancia" (origen = ubicación del local; tramos = hasta cuántos km y cuánto cuesta, el último es el límite)
+  envio: { enabled: false, metodo: "barrios", origen: null, tramos: [], barrios: [], gratisDesde: 0, nota: "" },
   pago: {
     mp: { enabled: false },
     transferencia: { enabled: false, alias: "", cbu: "", holder: "", nota: "" },
@@ -177,9 +177,28 @@ export function normalizeConfig(raw, { strict = false, now = new Date() } = {}) 
     tramos.push({ km, precio: int(t?.precio, 0, 10_000_000, 0) });
   }
   tramos.sort((a, b) => a.km - b.km);
-  const envio = { enabled: env.enabled === true, origen, tramos, gratisDesde: int(env.gratisDesde, 0, 100_000_000, 0), nota: text(env.nota, 160) };
-  if (envio.enabled && !origen) { err("Para ofrecer envío, ubicá la dirección de tu local en el mapa."); envio.enabled = false; }
-  if (envio.enabled && !tramos.length) { err("Para ofrecer envío cargá al menos un tramo de distancia."); envio.enabled = false; }
+  // Envío por barrio: el vendedor carga los barrios hasta donde llega y cuánto cuesta cada uno
+  const barrios = [];
+  const idsBarrio = new Set();
+  for (const bb of Array.isArray(env.barrios) ? env.barrios.slice(0, 80) : []) {
+    const n = text(bb?.n, 60);
+    if (!n) { err("Cada barrio necesita un nombre."); continue; }
+    if (barrios.some((x) => x.n.toLowerCase() === n.toLowerCase())) { err("Hay dos barrios con el mismo nombre."); continue; }
+    let id = isId(bb?.id) ? String(bb.id) : randomId("b", 7);
+    while (idsBarrio.has(id)) id = randomId("b", 7);
+    idsBarrio.add(id);
+    barrios.push({ id, n, precio: int(bb?.precio, 0, 10_000_000, 0) });
+  }
+  barrios.sort((a, c) => a.n.localeCompare(c.n, "es"));
+  // Método de envío: el que eligió el vendedor; si nunca eligió, se respeta lo que ya tenía cargado (distancia) y, si no había nada, barrios
+  const metodo = env.metodo === "barrios" || env.metodo === "distancia" ? env.metodo : tramos.length || origen ? "distancia" : "barrios";
+  const envio = { enabled: env.enabled === true, metodo, origen, tramos, barrios, gratisDesde: int(env.gratisDesde, 0, 100_000_000, 0), nota: text(env.nota, 160) };
+  if (envio.enabled && metodo === "barrios") {
+    if (!barrios.length) { err("Para ofrecer envío cargá al menos un barrio."); envio.enabled = false; }
+  } else if (envio.enabled) {
+    if (!origen) { err("Para ofrecer envío, ubicá la dirección de tu local en el mapa."); envio.enabled = false; }
+    else if (!tramos.length) { err("Para ofrecer envío cargá al menos un tramo de distancia."); envio.enabled = false; }
+  }
   if (!retiro.enabled && !envio.enabled) { err("Activá el retiro, el envío o los dos."); retiro.enabled = true; }
   if (retiro.enabled && retiro.direccion.length < 3) err("Cargá la dirección de retiro.");
 
@@ -502,16 +521,24 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
 
   let zona = null, direccion = "";
   if (modo === "envio") {
+    const porBarrio = cfg.envio.metodo === "barrios";
+    // Por barrio: primero se elige el barrio; el precio sale de la lista que cargó el vendedor (nunca del navegador)
+    const barrio = porBarrio ? cfg.envio.barrios.find((x) => x.id === String(b.barrio ?? "")) : null;
+    if (porBarrio && !barrio) return { error: "Elegí tu barrio para calcular el envío." };
     direccion = text(b.direccion, 120);
     if (!direccionCompleta(direccion)) return { error: MSG_DIRECCION };
-    // Piso / depto va aparte para no confundir al mapa; en el pedido queda pegado a la dirección
+    // Piso / depto va aparte (en distancia, para no confundir al mapa); en el pedido queda pegado a la dirección
     const piso = text(b.piso, 40);
     if (piso) direccion = `${direccion} · ${piso}`;
-    // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
-    if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
-    const t = tramoPara(cfg.envio, km);
-    if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
-    zona = { id: "km", n: kmTxt(km) + (porGps ? " · por GPS" : ""), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
+    if (barrio) {
+      zona = { id: barrio.id, n: barrio.n, precio: barrio.precio, gratisDesde: cfg.envio.gratisDesde };
+    } else {
+      // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
+      if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
+      const t = tramoPara(cfg.envio, km);
+      if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
+      zona = { id: "km", n: kmTxt(km) + (porGps ? " · por GPS" : ""), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
+    }
   }
   const envio = shippingCost(zona, subtotal);
 

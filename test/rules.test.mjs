@@ -136,6 +136,61 @@ test("dirección de envío: exige calle y número (o s/n) y deja el piso/depto a
   assert.equal(val(base({ direccion: "", piso: "Piso 3" })).value.direccion, "");
 });
 
+// ---------- Envío por barrio ----------
+const ENVIO_BARRIOS = { enabled: true, metodo: "barrios", barrios: [{ id: "bcentro1", n: "Centro", precio: 1500 }, { id: "bnorte01", n: "Barrio Norte", precio: 3000 }, { id: "bcerca01", n: "Cerca", precio: 0 }], gratisDesde: 30000, nota: "" };
+
+test("envío por barrio: se normaliza la lista, se detecta el método y no hace falta ubicar el local", () => {
+  const cfg = (envio, strict = true) => normalizeConfig({ ...structuredClone(CONFIG), envio }, { strict, now: NOW });
+  // Nombres con espacios de más, precio como texto, nombre repetido (sin importar mayúsculas), barrio sin nombre e id repetido
+  const sucio = [{ id: "bcentro1", n: "Centro", precio: 1500 }, { n: "  Barrio   Norte ", precio: "3000" }, { id: "bcentro1", n: "Otro barrio", precio: 1 }, { n: "centro", precio: 5 }, { n: "", precio: 9 }];
+  const estricto = cfg({ enabled: true, metodo: "barrios", barrios: sucio });
+  assert.match(estricto.errors.join(), /mismo nombre/);
+  assert.match(estricto.errors.join(), /necesita un nombre/);
+  const { barrios } = estricto.config.envio;
+  assert.deepEqual(barrios.map((b) => b.n), ["Barrio Norte", "Centro", "Otro barrio"], "ordenados por nombre y sin repetidos");
+  assert.equal(barrios.find((b) => b.n === "Barrio Norte").precio, 3000);
+  assert.equal(new Set(barrios.map((b) => b.id)).size, 3, "cada barrio tiene su propio id");
+  assert.equal(cfg({ enabled: true, metodo: "barrios", barrios: sucio }, false).errors.length, 0, "sin modo estricto se corrige en silencio");
+  // Por barrio no hace falta ubicar el local ni cargar tramos
+  const ok = cfg(ENVIO_BARRIOS);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.config.envio.enabled, true);
+  // Sin ningún barrio no se puede ofrecer envío
+  const vacio = cfg({ enabled: true, metodo: "barrios", barrios: [] });
+  assert.match(vacio.errors.join(), /al menos un barrio/);
+  assert.equal(vacio.config.envio.enabled, false);
+  // Método: lo elegido; si nunca eligió, se respeta lo que ya tenía (distancia) y, si no había nada, barrios
+  assert.equal(normalizeConfig(CONFIG).config.envio.metodo, "distancia");
+  assert.equal(normalizeConfig({}).config.envio.metodo, "barrios");
+  assert.equal(cfg({ ...CONFIG.envio, metodo: "distancia", barrios: ENVIO_BARRIOS.barrios }).config.envio.metodo, "distancia");
+});
+
+test("envío por barrio: el precio sale de la lista del vendedor, no del navegador", () => {
+  const c = cfgOf({ envio: ENVIO_BARRIOS });
+  const e = (extra, o = {}) => val(base({ modo: "envio", direccion: "Mitre 456", ...extra }), { cfg: c, ...o });
+  const centro = e({ barrio: "bcentro1" });
+  assert.equal(centro.error, undefined);
+  assert.equal(centro.value.envio, 1500);
+  assert.equal(centro.value.total, 12000 + 1500);
+  assert.deepEqual(centro.value.zona, { id: "bcentro1", n: "Centro", km: undefined });
+  assert.equal(e({ barrio: "bcerca01" }).value.envio, 0, "un barrio sin costo es gratis");
+  // Lo que mande el navegador (distancia, precio, zona) no cambia el cobro, y no hace falta medir nada
+  assert.equal(e({ barrio: "bnorte01", km: 0.1, precio: 0, zona: "gratis" }, { km: 0.1 }).value.envio, 3000);
+  // Envío gratis desde cierto monto
+  const grande = e({ barrio: "bnorte01", items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] });
+  assert.equal(grande.value.envio, 0);
+  // Sin barrio, con un barrio que no existe o sin dirección, no pasa
+  assert.match(e({}).error, /barrio/);
+  assert.match(e({ barrio: "bnoexiste" }).error, /barrio/);
+  assert.match(e({ barrio: "bcentro1", direccion: "" }).error, /calle y número/);
+  // Piso/depto queda pegado a la dirección
+  assert.equal(e({ barrio: "bcentro1", piso: "Piso 3, depto B" }).value.direccion, "Mitre 456 · Piso 3, depto B");
+  // En un retiro el barrio no se pide
+  assert.equal(val(base({ barrio: "" }), { cfg: c }).error, undefined);
+  // Si el negocio cobra por distancia, un barrio mandado por el navegador no sirve para pagar menos
+  assert.match(val(base({ modo: "envio", direccion: "Mitre 456", barrio: "bcentro1" })).error, /calcular la distancia/);
+});
+
 test("validateOrder: rechaza pedidos incompletos o inválidos con mensajes claros", () => {
   const e = (b, o) => val(b, o).error;
   assert.match(e(base({ website: "spam" })), /inválidos/);
