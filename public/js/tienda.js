@@ -319,11 +319,12 @@ function mostrarCheckout() {
 
   const volver = () => { history.length > 1 && history.state?.checkout ? history.back() : (mostrarTienda(), history.replaceState(null, "", location.pathname)); };
 
-  const calcOkAhora = () => !!(st.calc && st.calc.dir === form.direccion.trim() && !st.calc.fuera);
+  const calcVigente = () => !!(st.calc && (st.calc.gps || st.calc.dir === form.direccion.trim()));
+  const calcOkAhora = () => calcVigente() && !st.calc.fuera;
   // Al cambiar la dirección, el envío calculado deja de valer. Se redibuja una sola vez y se devuelve el cursor al campo.
   const cambioDireccion = (e) => {
     form.direccion = e.target.value;
-    if (!st.calc) return;
+    if (!st.calc || st.calc.gps) { persist(); return; } // con GPS, agregar piso/depto no invalida el cálculo
     st.calc = null;
     persist();
     const pos = e.target.selectionStart;
@@ -339,15 +340,40 @@ function mostrarCheckout() {
     e.target.textContent = "Calculando…";
     try {
       const r = await getJSON(API + "?envio=" + encodeURIComponent(dir));
-      st.calc = { dir, km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+      st.calc = { dir, km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, aprox: r.aprox === true, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
       persist();
     } catch (x) { st.calc = null; err.textContent = x.message; }
     pintar();
   };
 
+  // Medir con la ubicación del celular (el navegador pide permiso al cliente)
+  const usarUbicacion = (e) => {
+    err.textContent = "";
+    if (!navigator.geolocation) { err.textContent = "Tu navegador no permite compartir la ubicación. Escribí la dirección."; return; }
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "Buscando tu ubicación…";
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      try {
+        const lat = Math.round(pos.coords.latitude * 1e5) / 1e5, lng = Math.round(pos.coords.longitude * 1e5) / 1e5;
+        const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
+        st.calc = { gps: { lat, lng }, dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+        // Si todavía no escribió la dirección, se la proponemos para que la corrija (piso, depto, timbre)
+        if (form.direccion.trim().length < 5) form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+        persist();
+      } catch (x) { st.calc = null; err.textContent = x.message; }
+      pintar();
+    }, (ex) => {
+      err.textContent = ex.code === 1 ? "No nos diste permiso para ver tu ubicación. Podés escribir la dirección y calcular el envío igual."
+        : "No pudimos obtener tu ubicación. Probá de nuevo o escribí la dirección.";
+      btn.disabled = false;
+      btn.textContent = "Usar mi ubicación";
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  };
+
   const pintar = () => {
     const sub = subtotal();
-    const calcOk = st.modo === "envio" && st.calc && st.calc.dir === form.direccion.trim() && !st.calc.fuera;
+    const calcOk = st.modo === "envio" && calcVigente() && !st.calc.fuera;
     const envio = calcOk ? shippingCost({ precio: st.calc.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
     const total = sub + envio;
     const franja = cfg.franjas.find((f) => f.id === st.franja);
@@ -426,12 +452,17 @@ function mostrarCheckout() {
             h("label", { class: "field" }, h("span", { text: "Dirección" }),
               h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: "Calle, número y localidad", "data-dir": "1", oninput: cambioDireccion }),
               h("small", { text: "Con calle, número y localidad, así calculamos la distancia." })),
-            h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
-            st.calc && st.calc.dir === form.direccion.trim()
+            h("div", { class: "btn-row" },
+              h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
+              h("button", { type: "button", class: "btn btn--ghost", id: "usar-ubicacion", text: "Usar mi ubicación", onclick: usarUbicacion })),
+            calcVigente()
               ? h("p", { class: st.calc.fuera ? "err-txt" : "info", role: "status" },
                   st.calc.fuera
                     ? `Tu dirección queda a ${st.calc.kmTxt} y llegamos hasta ${st.calc.maxKmTxt}. Escribinos por WhatsApp y vemos cómo hacerlo.`
-                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. Ubicamos: ${st.calc.label}`)
+                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. ${st.calc.gps ? "Usamos tu ubicación" : "Ubicamos"}: ${st.calc.label}`)
+              : null,
+            calcVigente() && st.calc.aprox && !st.calc.fuera
+              ? h("p", { class: "info info--aviso", role: "status", text: "Ojo: no encontramos el número exacto, así que la distancia es aproximada. Fijate que lo que dice «Ubicamos» sea tu calle, o tocá «Usar mi ubicación» si estás en el lugar de entrega." })
               : null)
         : null,
       h("section", { class: "card" }, h("h2", { text: "Tus datos" }),
@@ -466,7 +497,7 @@ function mostrarCheckout() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion,
+          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, gps: st.modo === "envio" && st.calc?.gps ? st.calc.gps : undefined,
           name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
           website: document.getElementById("website")?.value || "",
           items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),

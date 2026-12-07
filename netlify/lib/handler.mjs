@@ -5,7 +5,7 @@ import {
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "./http.mjs";
 import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger, tokenOk } from "./data.mjs";
-import { buscarDireccionGuardada } from "./geo.mjs";
+import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
 
 // Máximo de pedidos por dispositivo/red en un mismo día (frena a quien quiera llenar los cupos con pedidos falsos)
@@ -81,9 +81,22 @@ export function publicOrder(found, cfg, now = Date.now()) {
   };
 }
 
-export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = {}) {
+export function createHandler(stores, { mp = null, siteUrl = "", geo = null, reverse = null } = {}) {
   const { pedidos, limites } = stores;
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
+
+  const dirDeCoord = reverse || ((lat, lng) => direccionDeCoordenadas(stores, lat, lng, { siteUrl }));
+
+  // Coordenadas que manda el navegador (GPS): se revisan siempre, nunca se confía en ellas tal cual
+  const leerGps = (g) => {
+    const lat = Number(g?.lat), lng = Number(g?.lng);
+    return typeof g?.lat !== "object" && coordValida(lat, lng) ? { lat: redondear(lat), lng: redondear(lng) } : null;
+  };
+  // Distancia en km desde el local hasta un punto del GPS
+  const medirGps = async (cfg, gps) => {
+    if (!cfg.envio.enabled || !cfg.envio.origen) return { error: "Por ahora no hacemos envíos.", status: 400 };
+    return { km: distanciaKm(cfg.envio.origen, gps), gps };
+  };
 
   // Distancia en km desde el local hasta la dirección escrita por el cliente
   const medirEnvio = async (cfg, direccion) => {
@@ -91,7 +104,7 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = 
     let g;
     try { g = await ubicar(direccion, cfg.envio.origen); } catch { return { error: "No pudimos consultar el mapa en este momento. Probá de nuevo en un minuto.", status: 503 }; }
     if (!g) return { error: "No encontramos esa dirección en el mapa. Probá con calle, número y localidad.", status: 404 };
-    return { km: distanciaKm(cfg.envio.origen, g), label: g.label };
+    return { km: distanciaKm(cfg.envio.origen, g), label: g.label, aprox: g.aprox === true };
   };
   // Tope diario de consultas al mapa por dispositivo/red (no se guarda la IP, solo un hash)
   const topeMapa = async (ip, now) => {
@@ -137,7 +150,20 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = 
         const r = await medirEnvio(cfg, direccion);
         if (r.error) return json({ error: r.error }, r.status);
         const t = tramoPara(cfg.envio, r.km);
-        return json({ km: r.km, kmTxt: kmTxt(r.km), label: r.label, fuera: !t, maxKm: envioMaxKm(cfg.envio), maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
+        return json({ km: r.km, kmTxt: kmTxt(r.km), label: r.label, aprox: r.aprox, fuera: !t, maxKm: envioMaxKm(cfg.envio), maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
+      }
+
+      // Lo mismo, pero con la ubicación del celular del cliente (GPS) en lugar de una dirección escrita
+      if (url.searchParams.has("envioGps")) {
+        const [la, ln] = String(url.searchParams.get("envioGps")).split(",");
+        const gps = leerGps({ lat: la, lng: ln });
+        if (!gps) return json({ error: "No pudimos leer tu ubicación. Escribí la dirección de entrega." }, 400);
+        if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
+        const r = await medirGps(cfg, gps);
+        if (r.error) return json({ error: r.error }, r.status);
+        const t = tramoPara(cfg.envio, r.km);
+        const label = await dirDeCoord(gps.lat, gps.lng);
+        return json({ km: r.km, kmTxt: kmTxt(r.km), label, gps, fuera: !t, maxKm: envioMaxKm(cfg.envio), maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
       }
 
       const products = await loadProducts(stores);
@@ -157,17 +183,27 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null } = 
       const { body, error: bad } = await readJson(req, 16000);
       if (bad) return bad;
       const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
-      let km = null;
+      let km = null, porGps = false;
       if (body?.modo === "envio" && cfg.envio.enabled) {
         const direccion = text(body.direccion, 120);
-        if (direccion.length >= 5) {
+        if (body.gps != null) {
+          // El cliente midió con su ubicación: se revisa el rango y se mide desde el local
+          const gps = leerGps(body.gps);
+          if (!gps) return json({ error: "No pudimos leer tu ubicación. Volvé a calcular el envío." }, 400);
+          if (direccion.length >= 5) {
+            const r = await medirGps(cfg, gps);
+            if (r.error) return json({ error: r.error }, r.status);
+            km = r.km;
+            porGps = true;
+          }
+        } else if (direccion.length >= 5) {
           if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
           const r = await medirEnvio(cfg, direccion);
           if (r.error) return json({ error: r.error }, r.status);
           km = r.km;
         }
       }
-      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km });
+      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km, porGps });
       if (error) return json({ error }, 400);
 
       // Tope diario por dispositivo/red (no se guarda la IP, solo un hash)

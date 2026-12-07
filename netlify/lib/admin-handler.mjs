@@ -2,7 +2,7 @@
 import {
   STATUSES, addDays, dayClosed, distanciaKm, dowOf, envioMaxKm, isDateKey, kmTxt, normalizeConfig, normalizeProduct, text, todayAR, tramoPara, validateOrder, ID_RE,
 } from "../../public/shared/rules.mjs";
-import { buscarDireccionGuardada } from "./geo.mjs";
+import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { json, readJson } from "./http.mjs";
 import {
   GLOBAL_2FA, checkPassword, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
@@ -23,8 +23,9 @@ import { deleteFoto, saveFoto } from "./fotos.mjs";
 export const CSRF_HEADER = "pedidos";
 const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
 
-export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, twoFactorOff = false } = {}) {
+export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, reverse = null, twoFactorOff = false } = {}) {
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
+  const dirDeCoord = reverse || ((lat, lng) => direccionDeCoordenadas(stores, lat, lng, { siteUrl }));
   const { pedidos, limites } = stores;
 
   return async (req, context = {}) => {
@@ -261,16 +262,23 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
     if ((route === "geocodificar" || route === "envio-calcular") && m === "POST") {
       const { body: b, error: bad } = await body(500);
       if (bad) return bad;
+      // Ubicar el local con el GPS (solo para «geocodificar»): llegan las coordenadas y se devuelve la dirección
+      if (route === "geocodificar" && b?.lat != null) {
+        const lat = Number(b.lat), lng = Number(b.lng);
+        if (typeof b.lat === "object" || !coordValida(lat, lng)) return json({ error: "La ubicación no parece estar en Argentina. Probá de nuevo o escribí la dirección." }, 400);
+        const [la, ln] = [redondear(lat), redondear(lng)];
+        return json({ ok: true, lat: la, lng: ln, label: await dirDeCoord(la, ln) });
+      }
       const direccion = text(b?.direccion, 160);
       if (direccion.length < 5) return json({ error: "Escribí la dirección (calle, número y localidad)." }, 400);
       if (route === "envio-calcular" && !cfg.envio.origen) return json({ error: "Primero ubicá tu local en Ajustes → Envío." }, 400);
       let g;
       try { g = await ubicar(direccion, route === "envio-calcular" ? cfg.envio.origen : null); } catch { return json({ error: "No pudimos consultar el mapa en este momento. Probá de nuevo en un minuto." }, 503); }
       if (!g) return json({ error: "No encontramos esa dirección en el mapa. Probá con calle, número y localidad." }, 404);
-      if (route === "geocodificar") return json({ ok: true, lat: g.lat, lng: g.lng, label: g.label });
+      if (route === "geocodificar") return json({ ok: true, lat: g.lat, lng: g.lng, label: g.label, aprox: g.aprox === true });
       const km = distanciaKm(cfg.envio.origen, g);
       const t = tramoPara(cfg.envio, km);
-      return json({ ok: true, km, kmTxt: kmTxt(km), label: g.label, fuera: !t, maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
+      return json({ ok: true, km, kmTxt: kmTxt(km), label: g.label, aprox: g.aprox === true, fuera: !t, maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
     }
 
     // ---------- Cupos de un día (para ver cuánto queda) ----------

@@ -191,6 +191,8 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 - El cliente no puede cancelar ni modificar su pedido solo: te escribe por WhatsApp desde la página del pedido.
 - No hay stock de inventario (ingredientes, insumos): los cupos son por día.
 - Los envíos se cobran por tramos de distancia en línea recta (no por recorrido de calle). La dirección se ubica con OpenStreetMap (gratis, sin claves), a veces es menos precisa en pueblos chicos. El servidor vuelve a calcular la distancia al recibir el pedido y guarda cada consulta 60 días; hay un tope diario de consultas por dispositivo. Si el mapa no responde, el pedido con envío no se toma (retiro sigue andando).
+- **Dirección aproximada:** la búsqueda pide varios resultados a OpenStreetMap y elige el que coincide en número y nombre de calle. Si no encuentra el número exacto (o la calle no coincide del todo), la tienda y el panel avisan que la distancia es aproximada (campo `aprox`).
+- **Usar mi ubicación (GPS):** en la tienda (`?envioGps=lat,lng`) y en Ajustes → Envío. El navegador le pide permiso al cliente. El servidor acepta solo coordenadas dentro de Argentina, vuelve a medir la distancia desde el local al recibir el pedido (no confía en km ni precio que mande el navegador) y marca el pedido con «· por GPS». La dirección escrita se conserva para el repartidor. Esto necesita `Permissions-Policy: geolocation=(self)` en `netlify.toml`; con `geolocation=()` el navegador bloquea el botón.
 - Clientes y métricas se calculan con el último año de pedidos.
 
 ## Próximas etapas sugeridas

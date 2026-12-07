@@ -47,7 +47,7 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
         d.km = String(r.km);
         kmInput.value = d.km;
         pintarZona();
-        toast("Ubicamos: " + r.label);
+        toast(r.aprox ? "Ubicamos la calle pero no el número exacto, la distancia es aproximada: " + r.label : "Ubicamos: " + r.label, r.aprox);
       } catch (x) { toast(x.message, true); }
       e.target.disabled = false;
     } });
