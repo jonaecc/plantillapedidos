@@ -440,6 +440,16 @@ export const modosSinPago = (cfg, mpReady) =>
   modosActivos(cfg).filter((modo) => [1, Number.MAX_SAFE_INTEGER].some((total) => !metodosActivos(cfg, mpReady, modo, total).length));
 export const modosActivos = (cfg) => [cfg.retiro.enabled && "retiro", cfg.envio.enabled && "envio"].filter(Boolean);
 
+// ¿La dirección de entrega tiene una calle y un número? Para lugares sin numeración sirve «s/n».
+// Es una revisión mínima: no confirma que la dirección exista, solo que no esté vacía ni sea puro texto suelto.
+export const MSG_DIRECCION = "Escribí la dirección de entrega con calle y número (por ejemplo: Mitre 456, Bariloche). Si no tiene número, poné «s/n».";
+export function direccionCompleta(d) {
+  const t = String(d ?? "").trim();
+  if (t.length < 5 || !/[a-zñáéíóúü]/i.test(t)) return false;
+  if (/^ubicaci[oó]n marcada/i.test(t)) return false; // texto de relleno con coordenadas, no es una calle
+  return /\d/.test(t) || /(^|[^a-z])s\/n($|[^a-z])|sin n[uú]mero/i.test(t);
+}
+
 // ============================================================================
 //  Validación de un pedido (el servidor es la autoridad; el navegador solo avisa rápido)
 // ============================================================================
@@ -493,7 +503,10 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
   let zona = null, direccion = "";
   if (modo === "envio") {
     direccion = text(b.direccion, 120);
-    if (direccion.length < 5) return { error: "Escribí la dirección de entrega (calle, número y piso/depto si corresponde)." };
+    if (!direccionCompleta(direccion)) return { error: MSG_DIRECCION };
+    // Piso / depto va aparte para no confundir al mapa; en el pedido queda pegado a la dirección
+    const piso = text(b.piso, 40);
+    if (piso) direccion = `${direccion} · ${piso}`;
     // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
     if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
     const t = tramoPara(cfg.envio, km);

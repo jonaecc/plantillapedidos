@@ -300,6 +300,26 @@ test("GPS: no sirve para colarse: coordenadas falsas, lejanas o sin dirección e
   assert.equal((await post(pedido({ gps: gpsCerca }))).status, 201);
 });
 
+test("dirección: sin calle y número no se confirma el pedido ni se gasta una consulta al mapa", async () => {
+  let consultas = 0;
+  const contador = async (...a) => { consultas++; return geo(...a); };
+  const { post, get } = await setup({}, { geo: contador, reverse });
+  for (const direccion of ["", "asdfg", "Mitre", "Ubicación marcada (-41.1335, -71.3103)"]) {
+    for (const extra of [{}, { gps: gpsCerca }]) {
+      const r = await post(envio({ direccion, ...extra }));
+      assert.equal(r.status, 400, direccion + " " + JSON.stringify(extra));
+      assert.match(r.body.error, /calle y número/);
+    }
+    assert.equal((await get("envio=" + encodeURIComponent(direccion))).status, 400, direccion);
+  }
+  assert.equal(consultas, 0, "no se consultó el mapa con direcciones que no sirven");
+  // Con calle y número, y con el piso/depto aparte, el pedido entra y el piso queda en la dirección
+  const { post: post2, stores } = await setup({}, { geo, reverse });
+  const r = await post2(envio({ direccion: "Mitre 456", piso: "Piso 3, depto B" }));
+  assert.equal(r.status, 201);
+  assert.equal((await findOrder(stores, r.body.pedido.code)).rec.direccion, "Mitre 456 · Piso 3, depto B");
+});
+
 test("mapa: la tienda avisa cuando la dirección es aproximada", async () => {
   const { get } = await setup({}, { geo: async () => ({ lat: -41.1435, lng: -71.3103, label: "Granada, Bariloche", aprox: true }) });
   const r = await get("envio=" + encodeURIComponent("Nueva Granada 222"));

@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, PAGAR_EFECTIVO, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, MSG_DIRECCION, PAGAR_EFECTIVO, direccionCompleta, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -312,7 +312,7 @@ function mostrarCheckout() {
   barraCarrito();
   window.scrollTo(0, 0);
   const datos = local.get("pedido_datos_v1", {});
-  const form = { name: datos.name || "", phone: datos.phone || "", direccion: datos.direccion || "", nota: "", metodo: cfg.metodos.length === 1 ? cfg.metodos[0] : null, acepta: false };
+  const form = { name: datos.name || "", phone: datos.phone || "", direccion: datos.direccion || "", piso: datos.piso || "", nota: "", metodo: cfg.metodos.length === 1 ? cfg.metodos[0] : null, acepta: false };
   const err = h("div", { class: "err", role: "alert", "aria-live": "polite" });
   const go = h("button", { type: "button", class: "btn btn--block btn--grande" });
   const caja = h("div");
@@ -335,7 +335,7 @@ function mostrarCheckout() {
   const calcularEnvio = async (e) => {
     err.textContent = "";
     const dir = form.direccion.trim();
-    if (dir.length < 5) { err.textContent = "Escribí la dirección de entrega (calle, número y localidad)."; return; }
+    if (!direccionCompleta(dir)) { err.textContent = MSG_DIRECCION; return; }
     e.target.disabled = true;
     e.target.textContent = "Calculando…";
     try {
@@ -358,8 +358,13 @@ function mostrarCheckout() {
         const lat = Math.round(pos.coords.latitude * 1e5) / 1e5, lng = Math.round(pos.coords.longitude * 1e5) / 1e5;
         const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
         st.calc = { gps: { lat, lng }, dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
-        // Si todavía no escribió la dirección, se la proponemos para que la corrija (piso, depto, timbre)
-        if (form.direccion.trim().length < 5) form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+        // Si todavía no escribió una dirección completa, le proponemos la calle que encontró el mapa para que la complete.
+        // Si el mapa no devolvió una calle (solo coordenadas), no se rellena nada: la dirección la escribe el cliente.
+        if (!direccionCompleta(form.direccion) && !/^Ubicación marcada/.test(String(r.label || ""))) {
+          form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+        }
+        // La ubicación sirve para medir la distancia, pero igual hace falta la dirección con calle y número
+        if (!direccionCompleta(form.direccion)) err.textContent = "Ya medimos la distancia con tu ubicación. Ahora escribí la calle y el número donde entregamos.";
         persist();
       } catch (x) { st.calc = null; err.textContent = x.message; }
       pintar();
@@ -451,7 +456,9 @@ function mostrarCheckout() {
         ? h("section", { class: "card" }, h("h2", { text: "¿A dónde lo llevamos?" }),
             h("label", { class: "field" }, h("span", { text: "Dirección" }),
               h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: "Calle, número y localidad", "data-dir": "1", oninput: cambioDireccion }),
-              h("small", { text: "Con calle, número y localidad, así calculamos la distancia." })),
+              h("small", { text: "Con calle, número y localidad, así calculamos la distancia. Si no tiene número, poné «s/n»." })),
+            h("label", { class: "field" }, h("span", { text: "Piso / departamento (si corresponde)" }),
+              h("input", { value: form.piso, maxlength: "40", placeholder: "Ej: Piso 3, depto B", oninput: (e) => { form.piso = e.target.value; persist(); } })),
             h("div", { class: "btn-row" },
               h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
               h("button", { type: "button", class: "btn btn--ghost", id: "usar-ubicacion", text: "Usar mi ubicación", onclick: usarUbicacion })),
@@ -487,17 +494,18 @@ function mostrarCheckout() {
     err.textContent = "";
     if (!form.metodo) { err.textContent = "Elegí cómo pagás."; return; }
     if (cfg.politica && !form.acepta) { err.textContent = "Para seguir, aceptá las condiciones del pedido."; return; }
+    if (st.modo === "envio" && !direccionCompleta(form.direccion)) { err.textContent = MSG_DIRECCION; return; }
     if (st.modo === "envio" && !calcOkAhora()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
     go.disabled = true;
     const prev = go.textContent;
     go.textContent = "Enviando…";
     try {
-      local.set("pedido_datos_v1", { name: form.name, phone: form.phone, direccion: form.direccion });
+      local.set("pedido_datos_v1", { name: form.name, phone: form.phone, direccion: form.direccion, piso: form.piso });
       const r = await fetch(API, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, gps: st.modo === "envio" && st.calc?.gps ? st.calc.gps : undefined,
+          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, piso: st.modo === "envio" ? form.piso : undefined, gps: st.modo === "envio" && st.calc?.gps ? st.calc.gps : undefined,
           name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
           website: document.getElementById("website")?.value || "",
           items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),

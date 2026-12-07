@@ -1,7 +1,7 @@
 // API pública: /api/pedidos  (la tienda). Nunca devuelve datos de otros clientes.
 import { createHash } from "node:crypto";
 import {
-  distanciaKm, envioMaxKm, isDateKey, kmTxt, metodosActivos, modosActivos, orderDays, remaining, text, todayAR, tramoPara, validateOrder,
+  MSG_DIRECCION, direccionCompleta, distanciaKm, envioMaxKm, isDateKey, kmTxt, metodosActivos, modosActivos, orderDays, remaining, text, todayAR, tramoPara, validateOrder,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "./http.mjs";
 import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger, tokenOk } from "./data.mjs";
@@ -145,7 +145,7 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
       // Cuánto cuesta el envío a una dirección (la tienda lo muestra antes de confirmar; al pedir se vuelve a calcular)
       if (url.searchParams.has("envio")) {
         const direccion = text(url.searchParams.get("envio"), 120);
-        if (direccion.length < 5) return json({ error: "Escribí la dirección de entrega (calle, número y localidad)." }, 400);
+        if (!direccionCompleta(direccion)) return json({ error: MSG_DIRECCION }, 400);
         if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
         const r = await medirEnvio(cfg, direccion);
         if (r.error) return json({ error: r.error }, r.status);
@@ -186,6 +186,8 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
       let km = null, porGps = false;
       if (body?.modo === "envio" && cfg.envio.enabled) {
         const direccion = text(body.direccion, 120);
+        // Sin calle y número no se gasta una consulta al mapa: el pedido no puede confirmarse igual
+        if (!direccionCompleta(direccion)) return json({ error: MSG_DIRECCION }, 400);
         if (body.gps != null) {
           // El cliente midió con su ubicación: se revisa el rango y se mide desde el local
           const gps = leerGps(body.gps);

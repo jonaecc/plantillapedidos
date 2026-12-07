@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_CONFIG, addDays, applyToLedger, capacityError, dowOf, efectivoOfrecido, emptyLedger, exigeSena, franjasDelDia, metodosActivos, modosSinPago, normalizeConfig,
+  DEFAULT_CONFIG, addDays, applyToLedger, capacityError, direccionCompleta, dowOf, efectivoOfrecido, emptyLedger, exigeSena, franjasDelDia, metodosActivos, modosSinPago, normalizeConfig,
   normalizeProduct, normalizeProducts, orderDays, produccion, productBlock, remaining, todayAR, upfront, validateOrder, waDigits,
 } from "../public/shared/rules.mjs";
 import { CONFIG, PRODUCTS, senaEn } from "./helpers.mjs";
@@ -116,6 +116,24 @@ test("validateOrder: calcula precios en el servidor (opciones, envío) e ignora 
   // Envío gratis desde $30.000
   const g = val(base({ modo: "envio", direccion: "Mitre 456", items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] }), { km: 2.5 });
   assert.equal(g.value.envio, 0);
+});
+
+test("dirección de envío: exige calle y número (o s/n) y deja el piso/depto aparte", () => {
+  const ok = ["Mitre 456", "Mitre 456, Bariloche", "Ruta 40 km 3", "Camino viejo s/n", "Camino viejo S/N, Dina Huapi", "Barrio Norte sin número"];
+  for (const d of ok) assert.equal(direccionCompleta(d), true, d);
+  // Sin letras, sin número, demasiado corta o vacía: no alcanza para que llegue un pedido
+  const mal = ["", "   ", "asdfg", "Mitre", "12345", "Ubicación", "x", null, undefined];
+  for (const d of mal) assert.equal(direccionCompleta(d), false, String(d));
+  // El pedido con GPS o sin él no se confirma si la dirección no sirve
+  for (const d of ["", "asdfg", "Mitre"]) assert.match(val(base({ modo: "envio", direccion: d }), { km: 2 }).error, /calle y número/);
+  // El piso/depto se pega a la dirección en el pedido y no cambia la distancia ni el precio
+  const sin = val(base({ modo: "envio", direccion: "Mitre 456" }), { km: 2.5 }).value;
+  const con = val(base({ modo: "envio", direccion: "Mitre 456", piso: "Piso 3, depto B" }), { km: 2.5 }).value;
+  assert.equal(sin.direccion, "Mitre 456");
+  assert.equal(con.direccion, "Mitre 456 · Piso 3, depto B");
+  assert.equal(con.envio, sin.envio);
+  // En un retiro la dirección y el piso no se piden ni se guardan
+  assert.equal(val(base({ direccion: "", piso: "Piso 3" })).value.direccion, "");
 });
 
 test("validateOrder: rechaza pedidos incompletos o inválidos con mensajes claros", () => {
