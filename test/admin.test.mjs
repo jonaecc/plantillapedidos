@@ -183,6 +183,36 @@ test("envío por distancia en el panel: ubica el local, mide un pedido a mano y 
   assert.match((await as("POST", "pedido-nuevo", { body: { ...base, km: lejos.km } })).body.error, /hasta 6 km/);
 });
 
+test("envío por barrio desde el panel: se cargan los barrios con su precio y el pedido manual cobra el del barrio", async () => {
+  const { as } = await setup();
+  const cur = (await as("GET", "config")).body.config;
+  assert.equal(cur.envio.metodo, "distancia", "un negocio que ya tenía tramos sigue por distancia");
+  // Barrio sin nombre o repetido: se rechaza con un mensaje claro
+  let r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, metodo: "barrios", barrios: [{ n: "", precio: 1000 }] } } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /necesita un nombre/);
+  r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, metodo: "barrios", barrios: [{ n: "Centro", precio: 1000 }, { n: "centro", precio: 2000 }] } } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /mismo nombre/);
+  // Sin barrios no se puede ofrecer envío por barrio
+  r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, metodo: "barrios", barrios: [] } } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /al menos un barrio/);
+  // Se guarda, con ids propios y ordenado; sin ubicar el local alcanza
+  r = await as("PUT", "config", { body: { ...cur, envio: { ...cur.envio, origen: null, tramos: [], metodo: "barrios", barrios: [{ n: "Norte", precio: 3000 }, { n: "Centro", precio: 1500 }] } } });
+  assert.equal(r.status, 200, r.body.error);
+  const { barrios, metodo } = r.body.config.envio;
+  assert.equal(metodo, "barrios");
+  assert.deepEqual(barrios.map((b) => [b.n, b.precio]), [["Centro", 1500], ["Norte", 3000]]);
+  assert.ok(barrios.every((b) => /^b[a-z0-9]{7}$/.test(b.id)));
+  // Pedido cargado a mano: el precio sale del barrio, sin medir distancia
+  const base = { modo: "envio", date: FUT, franja: "manana01", name: "Luis", phone: "1155551234", metodo: "efectivo", items: [{ pid: "pmedia01", qty: 1 }], direccion: "Mitre 456", piso: "Depto 2" };
+  const ok = await as("POST", "pedido-nuevo", { body: { ...base, barrio: barrios[1].id } });
+  assert.equal(ok.status, 201, ok.body.error);
+  assert.deepEqual([ok.body.pedido.envio, ok.body.pedido.zona.n, ok.body.pedido.direccion], [3000, "Norte", "Mitre 456 · Depto 2"]);
+  assert.match((await as("POST", "pedido-nuevo", { body: base })).body.error, /barrio/);
+});
+
 test("configuración de envío: ubica el local, ordena los tramos y rechaza tramos repetidos", async () => {
   const { as } = await setup();
   const cur = (await as("GET", "config")).body.config;

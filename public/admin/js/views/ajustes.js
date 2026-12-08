@@ -125,14 +125,32 @@ export async function render(root, ctx) {
     quitar(() => { d.envio.tramos.splice(i, 1); pintarTramos(); }))));
   pintarUbicado();
   pintarTramos();
-  const bloqueEnvio = h("div", {}, h("h3", { text: "Envío por distancia" }),
+  const bloqueDistancia = h("div", {}, h("h3", { text: "Envío por distancia" }),
     h("p", { class: "mini", text: "Medimos los kilómetros en línea recta desde tu local hasta la dirección del cliente. El último tramo es el límite: más lejos no se acepta el pedido." }),
     campo("Dirección de tu local", dirLocal, "Con calle, número y localidad"),
     h("div", { class: "btn-row" }, btnUbicar, btnGps), ubicado,
     h("h3", { text: "Tramos de distancia" }), tramosBox,
-    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar tramo", onclick: () => { d.envio.tramos.push({ km: (d.envio.tramos.at(-1)?.km || 0) + 3, precio: 0 }); pintarTramos(); } })),
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar tramo", onclick: () => { d.envio.tramos.push({ km: (d.envio.tramos.at(-1)?.km || 0) + 3, precio: 0 }); pintarTramos(); } })));
+  // Envío por barrio: vos cargás los barrios a los que llegás y cuánto cuesta cada uno (no depende de ningún mapa)
+  d.envio.barrios = d.envio.barrios || [];
+  const barriosBox = h("div", { class: "rows" });
+  const pintarBarrios = () => fill(barriosBox, ...d.envio.barrios.map((b, i) => h("div", { class: "row-edit" },
+    campo("Barrio", txt(b, "n", { maxlength: "60", placeholder: "Ej: Centro" })),
+    campo("Costo del envío", num(b, "precio", { step: "100" })),
+    quitar(() => { d.envio.barrios.splice(i, 1); pintarBarrios(); }))));
+  pintarBarrios();
+  const bloqueBarrios = h("div", {}, h("h3", { text: "Envío por barrio" }),
+    h("p", { class: "mini", text: "Cargá los barrios a los que hacés envíos y cuánto cuesta llegar a cada uno. Tu cliente elige su barrio y después escribe su dirección. Si su barrio no está en la lista, no puede pedir envío." }),
+    barriosBox,
+    h("div", { class: "btn-row" }, h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "+ Agregar barrio", onclick: () => { d.envio.barrios.push({ n: "", precio: 0 }); pintarBarrios(); } })));
+  const verMetodo = () => { bloqueBarrios.hidden = d.envio.metodo !== "barrios"; bloqueDistancia.hidden = d.envio.metodo === "barrios"; };
+  const bloqueEnvio = h("div", {},
+    campo("¿Cómo cobrás el envío?", h("select", { onchange: (e) => { d.envio.metodo = e.target.value; verMetodo(); } },
+      [["barrios", "Por barrio (una lista de barrios con su precio)"], ["distancia", "Por distancia (kilómetros desde tu local)"]].map(([v, t]) => h("option", { value: v, text: t, selected: d.envio.metodo === v })))),
+    bloqueBarrios, bloqueDistancia,
     campo("Envío gratis desde (opcional)", num(d.envio, "gratisDesde", { step: "1000" }), "Compra mínima para que el envío sea gratis. 0 = nunca"),
     campo("Aclaración para envíos (opcional)", txt(d.envio, "nota", { maxlength: "160", placeholder: "Ej: Enviamos con moto propia" })));
+  verMetodo();
   const bloqueRetiro = h("div", {},
     campo("Dirección de retiro", txt(d.retiro, "direccion", { maxlength: "120" })),
     campo("Aclaración para retiros (opcional)", txt(d.retiro, "nota", { maxlength: "160", placeholder: "Ej: Tocá timbre 2B" })));

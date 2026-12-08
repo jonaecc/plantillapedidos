@@ -5,7 +5,8 @@ import { franjaTxt, h, openDialog, toast, fill } from "../ui.js";
 
 export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
   const activos = productos.filter((p) => p.activo);
-  const d = { modo: cfg.retiro.enabled ? "retiro" : "envio", date, franja: "", km: "", direccion: "", name: "", phone: "", nota: "", metodo: "efectivo", pagado: "nada", items: [] };
+  const porBarrio = cfg.envio.metodo === "barrios"; // el envío se cobra por barrio (si no, por distancia)
+  const d = { modo: cfg.retiro.enabled ? "retiro" : "envio", date, franja: "", km: "", barrio: "", piso: "", direccion: "", name: "", phone: "", nota: "", metodo: "efectivo", pagado: "nada", items: [] };
 
   openDialog("Nuevo pedido", (close) => {
     const root = h("div", { class: "dlg-inner" });
@@ -22,8 +23,9 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
         return s + unitPrice(p, chosen) * it.qty;
       }, 0);
       const km = Number(d.km);
-      const t = d.modo === "envio" && d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
-      const z = t ? { precio: t.precio, gratisDesde: cfg.envio.gratisDesde } : null;
+      const t = !porBarrio && d.modo === "envio" && d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
+      const bar = porBarrio && d.modo === "envio" ? cfg.envio.barrios.find((x) => x.id === d.barrio) : null;
+      const z = bar ? { precio: bar.precio, gratisDesde: cfg.envio.gratisDesde } : t ? { precio: t.precio, gratisDesde: cfg.envio.gratisDesde } : null;
       total.textContent = money(sub + shippingCost(z, sub));
     };
     const llenarFranjas = () => {
@@ -51,11 +53,26 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
       } catch (x) { toast(x.message, true); }
       e.target.disabled = false;
     } });
+    const campoPiso = () => h("label", { class: "field" }, h("span", { text: "Piso / depto (si corresponde)" }), h("input", { maxlength: "40", value: d.piso, placeholder: "Ej: Piso 3, depto B", oninput: (e) => (d.piso = e.target.value) }));
     const pintarZonaBox = () => {
+      if (d.modo === "envio" && porBarrio) {
+        // Envío por barrio: primero el barrio (define el precio) y después la dirección
+        fill(zonaBox, h("div", {},
+          h("label", { class: "field" }, h("span", { text: "Barrio" }),
+            h("select", { onchange: (e) => { d.barrio = e.target.value; calcular(); } },
+              h("option", { value: "", text: "Elegí el barrio…", selected: !d.barrio }),
+              cfg.envio.barrios.map((b) => h("option", { value: b.id, text: `${b.n} · ${b.precio ? money(b.precio) : "gratis"}`, selected: b.id === d.barrio })))),
+          h("div", { class: "form-grid two" },
+            h("label", { class: "field" }, h("span", { text: "Dirección (calle y número)" }), h("input", { maxlength: "120", value: d.direccion, placeholder: "Calle y número", oninput: (e) => (d.direccion = e.target.value) })),
+            campoPiso())));
+        calcular();
+        return;
+      }
       fill(zonaBox, d.modo !== "envio" ? "" : h("div", {},
         h("div", { class: "form-grid two" },
           h("label", { class: "field" }, h("span", { text: "Dirección" }), h("input", { maxlength: "120", value: d.direccion, placeholder: "Calle, número y localidad", oninput: (e) => (d.direccion = e.target.value) })),
           h("label", { class: "field" }, h("span", { text: "Distancia (km)" }), kmInput)),
+        campoPiso(),
         h("div", { class: "btn-row" }, btnCalc), kmInfo));
       pintarZona();
     };

@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, PAGAR_EFECTIVO, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, MSG_DIRECCION, PAGAR_EFECTIVO, direccionCompleta, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -32,9 +32,10 @@ const st = {
   date: guardado.date || null,
   franja: guardado.franja || null,
   calc: guardado.calc || null, // envío calculado: { dir, km, kmTxt, precio, label, fuera, maxKmTxt }
+  barrio: guardado.barrio || null, // envío por barrio: id del barrio elegido
   cart: Array.isArray(guardado.cart) ? guardado.cart : [], // [{ pid, qty, opts:[{g,c}], mensaje }]
 };
-const persist = () => local.set(CART_KEY, { modo: st.modo, date: st.date, franja: st.franja, calc: st.calc, cart: st.cart });
+const persist = () => local.set(CART_KEY, { modo: st.modo, date: st.date, franja: st.franja, calc: st.calc, barrio: st.barrio, cart: st.cart });
 
 const prodById = (id) => cfg.productos.find((p) => p.id === id);
 const lineKey = (l) => l.pid + "|" + JSON.stringify(l.opts || []) + "|" + (l.mensaje || "");
@@ -116,7 +117,8 @@ function seccionEntrega() {
     if (st.modo === "retiro" && cfg.retiro.direccion) kids.push(h("p", { class: "info", text: "Retirás en " + cfg.retiro.direccion + (cfg.retiro.nota ? ". " + cfg.retiro.nota : "") }));
     if (st.modo === "envio") {
       const tr = cfg.envio.tramos.map((t) => `hasta ${kmTxt(t.km)}: ${t.precio ? money(t.precio) : "gratis"}`).join(" · ");
-      kids.push(h("p", { class: "info", text: "Envíos según la distancia (" + tr + ")" + (cfg.envio.gratisDesde ? `. Gratis desde ${money(cfg.envio.gratisDesde)}` : "") + (cfg.envio.nota ? ". " + cfg.envio.nota : "") }));
+      const base = cfg.envio.metodo === "barrios" ? "Envíos según tu barrio (lo elegís al confirmar el pedido)" : "Envíos según la distancia (" + tr + ")";
+      kids.push(h("p", { class: "info", text: base + (cfg.envio.gratisDesde ? `. Gratis desde ${money(cfg.envio.gratisDesde)}` : "") + (cfg.envio.nota ? ". " + cfg.envio.nota : "") }));
     }
 
     if (st.modo) {
@@ -312,7 +314,7 @@ function mostrarCheckout() {
   barraCarrito();
   window.scrollTo(0, 0);
   const datos = local.get("pedido_datos_v1", {});
-  const form = { name: datos.name || "", phone: datos.phone || "", direccion: datos.direccion || "", nota: "", metodo: cfg.metodos.length === 1 ? cfg.metodos[0] : null, acepta: false };
+  const form = { name: datos.name || "", phone: datos.phone || "", direccion: datos.direccion || "", piso: datos.piso || "", nota: "", metodo: cfg.metodos.length === 1 ? cfg.metodos[0] : null, acepta: false };
   const err = h("div", { class: "err", role: "alert", "aria-live": "polite" });
   const go = h("button", { type: "button", class: "btn btn--block btn--grande" });
   const caja = h("div");
@@ -321,6 +323,11 @@ function mostrarCheckout() {
 
   const calcVigente = () => !!(st.calc && (st.calc.gps || st.calc.dir === form.direccion.trim()));
   const calcOkAhora = () => calcVigente() && !st.calc.fuera;
+  // Envío por barrio: el cliente elige su barrio de la lista del vendedor y el precio sale de ahí (no hay mapa ni GPS)
+  const porBarrio = cfg.envio.metodo === "barrios";
+  const barrioSel = () => (porBarrio ? cfg.envio.barrios.find((x) => x.id === st.barrio) || null : null);
+  // ¿Ya se sabe cuánto cuesta el envío? (por barrio: eligió uno; por distancia: calculó y llegamos hasta ahí)
+  const envioListo = () => (porBarrio ? !!barrioSel() : calcOkAhora());
   // Al cambiar la dirección, el envío calculado deja de valer. Se redibuja una sola vez y se devuelve el cursor al campo.
   const cambioDireccion = (e) => {
     form.direccion = e.target.value;
@@ -335,7 +342,7 @@ function mostrarCheckout() {
   const calcularEnvio = async (e) => {
     err.textContent = "";
     const dir = form.direccion.trim();
-    if (dir.length < 5) { err.textContent = "Escribí la dirección de entrega (calle, número y localidad)."; return; }
+    if (!direccionCompleta(dir)) { err.textContent = MSG_DIRECCION; return; }
     e.target.disabled = true;
     e.target.textContent = "Calculando…";
     try {
@@ -358,8 +365,13 @@ function mostrarCheckout() {
         const lat = Math.round(pos.coords.latitude * 1e5) / 1e5, lng = Math.round(pos.coords.longitude * 1e5) / 1e5;
         const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
         st.calc = { gps: { lat, lng }, dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
-        // Si todavía no escribió la dirección, se la proponemos para que la corrija (piso, depto, timbre)
-        if (form.direccion.trim().length < 5) form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+        // Si todavía no escribió una dirección completa, le proponemos la calle que encontró el mapa para que la complete.
+        // Si el mapa no devolvió una calle (solo coordenadas), no se rellena nada: la dirección la escribe el cliente.
+        if (!direccionCompleta(form.direccion) && !/^Ubicación marcada/.test(String(r.label || ""))) {
+          form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+        }
+        // La ubicación sirve para medir la distancia, pero igual hace falta la dirección con calle y número
+        if (!direccionCompleta(form.direccion)) err.textContent = "Ya medimos la distancia con tu ubicación. Ahora escribí la calle y el número donde entregamos.";
         persist();
       } catch (x) { st.calc = null; err.textContent = x.message; }
       pintar();
@@ -371,10 +383,33 @@ function mostrarCheckout() {
     }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
   };
 
+  // Dirección de entrega y piso/depto (los mismos campos para envío por barrio y por distancia)
+  const camposDireccion = (pista, ejemplo) => [
+    h("label", { class: "field" }, h("span", { text: "Dirección" }),
+      h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: ejemplo, "data-dir": "1", oninput: cambioDireccion }),
+      h("small", { text: pista })),
+    h("label", { class: "field" }, h("span", { text: "Piso / departamento (si corresponde)" }),
+      h("input", { value: form.piso, maxlength: "40", placeholder: "Ej: Piso 3, depto B", oninput: (e) => { form.piso = e.target.value; persist(); } })),
+  ];
+
+  // Envío por barrio: primero el barrio (de ahí sale el precio) y después la dirección y el piso/depto
+  const seccionBarrios = (sub) => {
+    const sel = barrioSel();
+    const costo = sel ? shippingCost({ precio: sel.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
+    return h("section", { class: "card" }, h("h2", { text: "¿A dónde lo llevamos?" }),
+      h("label", { class: "field" }, h("span", { text: "Barrio" }),
+        h("select", { id: "barrio", onchange: (e) => { st.barrio = e.target.value || null; persist(); pintar(); } },
+          h("option", { value: "", text: "Elegí tu barrio", selected: !sel }),
+          cfg.envio.barrios.map((b) => h("option", { value: b.id, text: b.n + " · " + (b.precio ? money(b.precio) : "gratis"), selected: sel?.id === b.id }))),
+        h("small", { text: "Si tu barrio no está en la lista, escribinos por WhatsApp y vemos cómo hacerlo." })),
+      sel ? h("p", { class: "info", role: "status", text: `Envío a ${sel.n}: ${costo ? money(costo) : "gratis"}${sel.precio && !costo ? " (gratis por tu compra)" : ""}.` }) : null,
+      camposDireccion("Calle y número. Si no tiene número, poné «s/n».", "Calle y número"));
+  };
+
   const pintar = () => {
     const sub = subtotal();
-    const calcOk = st.modo === "envio" && calcVigente() && !st.calc.fuera;
-    const envio = calcOk ? shippingCost({ precio: st.calc.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
+    const calcOk = st.modo === "envio" && envioListo();
+    const envio = calcOk ? shippingCost({ precio: porBarrio ? barrioSel().precio : st.calc.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
     const total = sub + envio;
     const franja = cfg.franjas.find((f) => f.id === st.franja);
     const problemas = [];
@@ -447,11 +482,11 @@ function mostrarCheckout() {
             h("span", { text: franja ? franjaTxt(franja) : "Falta elegir el horario" })),
           h("button", { type: "button", class: "linklike", text: "Cambiar", onclick: volver })),
         h("ul", { class: "lineas" }, lineas)),
-      st.modo === "envio"
+      st.modo === "envio" && porBarrio
+        ? seccionBarrios(sub)
+        : st.modo === "envio"
         ? h("section", { class: "card" }, h("h2", { text: "¿A dónde lo llevamos?" }),
-            h("label", { class: "field" }, h("span", { text: "Dirección" }),
-              h("input", { value: form.direccion, maxlength: "120", autocomplete: "street-address", placeholder: "Calle, número y localidad", "data-dir": "1", oninput: cambioDireccion }),
-              h("small", { text: "Con calle, número y localidad, así calculamos la distancia." })),
+            camposDireccion("Con calle, número y localidad, así calculamos la distancia. Si no tiene número, poné «s/n».", "Calle, número y localidad"),
             h("div", { class: "btn-row" },
               h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
               h("button", { type: "button", class: "btn btn--ghost", id: "usar-ubicacion", text: "Usar mi ubicación", onclick: usarUbicacion })),
@@ -468,13 +503,13 @@ function mostrarCheckout() {
       h("section", { class: "card" }, h("h2", { text: "Tus datos" }),
         h("label", { class: "field" }, h("span", { text: "Nombre y apellido" }), h("input", { value: form.name, maxlength: "60", autocomplete: "name", oninput: (e) => (form.name = e.target.value) })),
         h("label", { class: "field" }, h("span", { text: "Tu WhatsApp" }), h("input", { value: form.phone, maxlength: "20", inputmode: "tel", autocomplete: "tel", placeholder: "Ej: 11 5555 1234", oninput: (e) => (form.phone = e.target.value) }), h("small", { text: "Te escribimos solo por tu pedido." })),
-        h("label", { class: "field" }, h("span", { text: "¿Algo que debamos saber? (opcional)" }), h("textarea", { maxlength: "300", rows: "2", placeholder: "Alergias, timbre, quién retira…", oninput: (e) => (form.nota = e.target.value) })),
+        h("label", { class: "field" }, h("span", { text: "¿Algo que debamos saber? (opcional)" }), h("textarea", { value: form.nota, maxlength: "300", rows: "2", placeholder: "Alergias, timbre, quién retira…", oninput: (e) => (form.nota = e.target.value) })),
         // Campo trampa para bots: las personas no lo ven
         h("div", { class: "hp", "aria-hidden": "true" }, h("label", {}, "Sitio web ", h("input", { id: "website", tabindex: "-1", autocomplete: "off" })))),
       h("section", { class: "card" }, metodoBox),
       h("section", { class: "card totales" },
         h("p", {}, h("span", { text: "Productos" }), h("span", { text: money(sub) })),
-        st.modo === "envio" ? h("p", {}, h("span", { text: "Envío" }), h("span", { text: calcOk ? (envio ? money(envio) : "Gratis") : "Calculá el envío" })) : null,
+        st.modo === "envio" ? h("p", {}, h("span", { text: "Envío" }), h("span", { text: calcOk ? (envio ? money(envio) : "Gratis") : porBarrio ? "Elegí tu barrio" : "Calculá el envío" })) : null,
         h("p", { class: "total" }, h("span", { text: "Total" }), h("b", { text: money(total) })),
         form.metodo && ahora > 0 && ahora < total ? h("p", { class: "sub" }, h("span", { text: "Pagás ahora" }), h("span", { text: money(ahora) })) : null,
         form.metodo && ahora < total ? h("p", { class: "sub" }, h("span", { text: `Pagás al ${st.modo === "envio" ? "recibir" : "retirar"}` }), h("span", { text: money(total - ahora) })) : null),
@@ -487,17 +522,19 @@ function mostrarCheckout() {
     err.textContent = "";
     if (!form.metodo) { err.textContent = "Elegí cómo pagás."; return; }
     if (cfg.politica && !form.acepta) { err.textContent = "Para seguir, aceptá las condiciones del pedido."; return; }
-    if (st.modo === "envio" && !calcOkAhora()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
+    if (st.modo === "envio" && porBarrio && !barrioSel()) { err.textContent = "Elegí tu barrio para calcular el envío."; return; }
+    if (st.modo === "envio" && !direccionCompleta(form.direccion)) { err.textContent = MSG_DIRECCION; return; }
+    if (st.modo === "envio" && !envioListo()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
     go.disabled = true;
     const prev = go.textContent;
     go.textContent = "Enviando…";
     try {
-      local.set("pedido_datos_v1", { name: form.name, phone: form.phone, direccion: form.direccion });
+      local.set("pedido_datos_v1", { name: form.name, phone: form.phone, direccion: form.direccion, piso: form.piso });
       const r = await fetch(API, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, gps: st.modo === "envio" && st.calc?.gps ? st.calc.gps : undefined,
+          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, piso: st.modo === "envio" ? form.piso : undefined, barrio: st.modo === "envio" && porBarrio ? st.barrio : undefined, gps: st.modo === "envio" && !porBarrio && st.calc?.gps ? st.calc.gps : undefined,
           name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
           website: document.getElementById("website")?.value || "",
           items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),

@@ -33,7 +33,7 @@ netlify.toml            configuración y cabeceras de seguridad
 
 ## La tienda (lo que ve el cliente)
 
-1. **Entrega:** retiro en el local o envío (si está activado). En el envío el cliente escribe su dirección, se mide la distancia en línea recta desde el local (OpenStreetMap) y el costo sale del tramo de kilómetros que le toca. Puede haber envío gratis desde cierto monto.
+1. **Entrega:** retiro en el local o envío (si está activado). En el envío el vendedor elige en Ajustes cómo se cobra: **por barrio** (el cliente elige su barrio de una lista y el costo sale de ese barrio) o **por distancia** (el cliente escribe su dirección, se mide la distancia en línea recta desde el local con OpenStreetMap y el costo sale del tramo de kilómetros que le toca). En los dos casos el cliente escribe su dirección con calle y número (o «s/n») y, si corresponde, piso/depto. Puede haber envío gratis desde cierto monto.
 2. **Día:** solo aparecen días abiertos, dentro de los días de anticipación y antes de la **hora límite** (por ejemplo, "para mañana, hasta hoy a las 20"). Los días cerrados, feriados y completos se muestran deshabilitados.
 3. **Franja:** horarios de retiro o envío de ese día, con aviso de "Quedan N" cuando falta poco y "Completo" cuando no hay lugar. Cada franja puede ser solo de retiro, solo de envío o de ambos, y valer solo algunos días.
 4. **Productos:** por categoría, con foto, descripción, precio, opciones (por ejemplo tamaño o sabor, con recargo) y dedicatoria opcional. Un producto deja de ofrecerse si ese día no se vende, si está fuera de temporada, si necesita más días de anticipación, si se marcó *Agotado* o si ya se llegó a su cupo del día.
@@ -55,7 +55,7 @@ El carrito y los datos del cliente se guardan en su navegador para que no pierda
 - **Producción:** para un día: cantidad de cada producto con sus variantes, mensajes y dedicatorias, pedidos por franja, envíos (con dirección y WhatsApp) y retiros con lo que falta cobrar. Tiene versión para imprimir.
 - **Productos:** alta y edición con foto (se achica en el celular antes de subirla), precio, categoría, descripción, opciones, dedicatoria, cupo por día, máximo por pedido, días de anticipación, días de la semana, temporada (desde/hasta), orden en la tienda y botón *Agotado hoy*.
 - **Clientes:** historial por WhatsApp del último año, pedidos, total gastado, notas y filtros de *Frecuentes* y *Para escribirles* (más de 45 días sin pedir).
-- **Ajustes:** tienda abierta o pausada (con mensaje), aviso destacado, días que no se entrega, días de anticipación, pedidos máximos por día, hora límite, franjas con cupo, fechas puntuales cerradas (feriados, vacaciones), retiro y envío por distancia (ubicación del local, tramos de kilómetros y costo), cobros, compra mínima, condiciones del pedido y aviso diario por correo.
+- **Ajustes:** tienda abierta o pausada (con mensaje), aviso destacado, días que no se entrega, días de anticipación, pedidos máximos por día, hora límite, franjas con cupo, fechas puntuales cerradas (feriados, vacaciones), retiro y envío (por barrio: lista de barrios con su costo; o por distancia: ubicación del local, tramos de kilómetros y costo), cobros, compra mínima, condiciones del pedido y aviso diario por correo.
 
 ## Cupos (para no vender de más)
 
@@ -190,7 +190,9 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 - El correo diario se probó con una simulación de Resend; usá *Enviar correo de prueba* con tu clave real.
 - El cliente no puede cancelar ni modificar su pedido solo: te escribe por WhatsApp desde la página del pedido.
 - No hay stock de inventario (ingredientes, insumos): los cupos son por día.
-- Los envíos se cobran por tramos de distancia en línea recta (no por recorrido de calle). La dirección se ubica con OpenStreetMap (gratis, sin claves), a veces es menos precisa en pueblos chicos. El servidor vuelve a calcular la distancia al recibir el pedido y guarda cada consulta 60 días; hay un tope diario de consultas por dispositivo. Si el mapa no responde, el pedido con envío no se toma (retiro sigue andando).
+- **Envío por barrio (`envio.metodo = "barrios"`):** el vendedor carga en Ajustes → Envío la lista `envio.barrios` (`{ id, n, precio }`, hasta 80, sin nombres repetidos, ordenados por nombre). La tienda muestra un selector de barrio **primero** y después pide dirección y piso/depto. El pedido manda el `id` del barrio (`barrio`); el servidor busca ese barrio en la configuración y cobra **su** precio (nunca el que mande el navegador). No usa mapa, GPS ni consultas externas, así que no depende de ningún servicio. Si el barrio no existe o falta, el pedido se rechaza. Si el negocio cobra por distancia, un `barrio` mandado por el navegador se ignora. Un negocio que ya tenía tramos cargados sigue por distancia hasta que cambie el método; uno nuevo arranca en barrios.
+- **Dirección de envío (los dos métodos):** el servidor exige calle y número (o «s/n»; `direccionCompleta` en `rules.mjs`) y lo revisa antes de consultar el mapa. El piso/depto va en un campo aparte (`piso`) y en el pedido queda pegado a la dirección («Mitre 456 · Piso 3, depto B»).
+- Los envíos por distancia se cobran por tramos de distancia en línea recta (no por recorrido de calle). La dirección se ubica con OpenStreetMap (gratis, sin claves), a veces es menos precisa en pueblos chicos. El servidor vuelve a calcular la distancia al recibir el pedido y guarda cada consulta 60 días; hay un tope diario de consultas por dispositivo. Si el mapa no responde, el pedido con envío no se toma (retiro sigue andando).
 - **Dirección aproximada:** la búsqueda pide varios resultados a OpenStreetMap y elige el que coincide en número y nombre de calle. Si no encuentra el número exacto (o la calle no coincide del todo), la tienda y el panel avisan que la distancia es aproximada (campo `aprox`).
 - **Usar mi ubicación (GPS):** en la tienda (`?envioGps=lat,lng`) y en Ajustes → Envío. El navegador le pide permiso al cliente. El servidor acepta solo coordenadas dentro de Argentina, vuelve a medir la distancia desde el local al recibir el pedido (no confía en km ni precio que mande el navegador) y marca el pedido con «· por GPS». La dirección escrita se conserva para el repartidor. Esto necesita `Permissions-Policy: geolocation=(self)` en `netlify.toml`; con `geolocation=()` el navegador bloquea el botón.
 - Clientes y métricas se calculan con el último año de pedidos.
@@ -199,5 +201,5 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 
 1. Cupones de descuento.
 2. Que el cliente pueda cancelar o cambiar el día desde su link, hasta cierto plazo.
-3. Envío por distancia con mapa.
+3. Mejorar la búsqueda de direcciones del envío por distancia (por ejemplo con Georef Argentina o un mapa donde el cliente marque su puerta).
 4. Avisos automáticos por WhatsApp (API de WhatsApp Business, se paga por mensaje).
