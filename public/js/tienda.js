@@ -1,7 +1,7 @@
 // Tienda pública: elegir cómo y cuándo recibir, armar el carrito, confirmar y seguir el pedido.
 // El servidor vuelve a validar y calcular todo: esto solo sirve para mostrar y avisar rápido.
 import {
-  METODO_LABEL, MSG_DIRECCION, PAGAR_EFECTIVO, direccionCompleta, efectivoOfrecido, kmTxt, franjasDelDia, itemText, money, productBlock, shippingCost, unitPrice, upfront, waDigits,
+  METODO_LABEL, MSG_DIRECCION, PAGAR_EFECTIVO, direccionCompleta, enviaPorBarrio, envioPorKm, franjasDelDia, itemText, kmTxt, money, productBlock, shippingCost, unitPrice, resumenPedido, waDigits, zonaDeEnvio,
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
@@ -32,7 +32,7 @@ const st = {
   modo: guardado.modo || null,
   date: guardado.date || null,
   franja: guardado.franja || null,
-  calc: guardado.calc || null, // envío calculado: { dir, km, kmTxt, precio, label, fuera, maxKmTxt }
+  calc: guardado.calc || null, // envío medido: { dir | gps, km, label } (el precio se recalcula con la configuración de ahora)
   barrio: guardado.barrio || null, // envío por barrio: id del barrio elegido
   cart: Array.isArray(guardado.cart) ? guardado.cart : [], // [{ pid, qty, opts:[{g,c}], mensaje }]
 };
@@ -323,12 +323,12 @@ function mostrarCheckout() {
   const volver = () => { history.length > 1 && history.state?.checkout ? history.back() : (mostrarTienda(), history.replaceState(null, "", location.pathname)); };
 
   const calcVigente = () => !!(st.calc && (st.calc.gps || st.calc.dir === form.direccion.trim()));
-  const calcOkAhora = () => calcVigente() && !st.calc.fuera;
   // Envío por barrio: el cliente elige su barrio de la lista del vendedor y el precio sale de ahí (no hay mapa ni GPS)
-  const porBarrio = cfg.envio.metodo === "barrios";
+  const porBarrio = enviaPorBarrio(cfg.envio);
   const barrioSel = () => (porBarrio ? cfg.envio.barrios.find((x) => x.id === st.barrio) || null : null);
-  // ¿Ya se sabe cuánto cuesta el envío? (por barrio: eligió uno; por distancia: calculó y llegamos hasta ahí)
-  const envioListo = () => (porBarrio ? !!barrioSel() : calcOkAhora());
+  // A dónde y a qué precio se envía, con la lista y los tramos de AHORA (no con el precio que quedó guardado en el celular del cliente).
+  // Es la misma cuenta que hace el servidor; null si todavía falta el barrio o la distancia, o si no llegamos.
+  const zonaEnvio = () => zonaDeEnvio(cfg.envio, { barrio: st.barrio, km: !porBarrio && calcVigente() ? st.calc.km : null }).zona || null;
   // Al cambiar la dirección, el envío calculado deja de valer. Se redibuja una sola vez y se devuelve el cursor al campo.
   const cambioDireccion = (e) => {
     form.direccion = e.target.value;
@@ -348,7 +348,7 @@ function mostrarCheckout() {
     e.target.textContent = "Calculando…";
     try {
       const r = await getJSON(API + "?envio=" + encodeURIComponent(dir));
-      st.calc = { dir, km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, aprox: r.aprox === true, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+      st.calc = { dir, km: r.km, label: r.label, aprox: r.aprox === true };
       persist();
     } catch (x) { st.calc = null; err.textContent = x.message; }
     pintar();
@@ -373,7 +373,7 @@ function mostrarCheckout() {
     try {
       const lat = Math.round(pos.lat * 1e5) / 1e5, lng = Math.round(pos.lng * 1e5) / 1e5;
       const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
-      st.calc = { gps: { lat, lng }, precision: Math.round(pos.precision), dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+      st.calc = { gps: { lat, lng }, precision: Math.round(pos.precision), dir: "", km: r.km, label: r.label };
       // Si todavía no escribió una dirección completa, le proponemos la calle que encontró el mapa para que la complete.
       // Si el mapa no devolvió una calle (solo coordenadas), no se rellena nada: la dirección la escribe el cliente.
       if (!direccionCompleta(form.direccion) && !/^Ubicación marcada/.test(String(r.label || ""))) {
@@ -398,7 +398,7 @@ function mostrarCheckout() {
   // Envío por barrio: primero el barrio (de ahí sale el precio) y después la dirección y el piso/depto
   const seccionBarrios = (sub) => {
     const sel = barrioSel();
-    const costo = sel ? shippingCost({ precio: sel.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
+    const costo = shippingCost(zonaEnvio(), sub);
     return h("section", { class: "card" }, h("h2", { text: "¿A dónde lo llevamos?" }),
       h("label", { class: "field" }, h("span", { text: "Barrio" }),
         h("select", { id: "barrio", onchange: (e) => { st.barrio = e.target.value || null; persist(); pintar(); } },
@@ -411,9 +411,12 @@ function mostrarCheckout() {
 
   const pintar = () => {
     const sub = subtotal();
-    const calcOk = st.modo === "envio" && envioListo();
-    const envio = calcOk ? shippingCost({ precio: porBarrio ? barrioSel().precio : st.calc.precio, gratisDesde: cfg.envio.gratisDesde }, sub) : 0;
-    const total = sub + envio;
+    const zona = st.modo === "envio" ? zonaEnvio() : null;
+    const calcOk = !!zona;
+    const r = resumenPedido(cfg, { modo: st.modo, subtotal: sub, zona, metodo: form.metodo });
+    const { envio, total, metodos, ahora } = r;
+    form.metodo = r.metodo;
+    const medido = !porBarrio && calcVigente() ? envioPorKm(cfg.envio, st.calc.km) : null; // lo que se muestra bajo «Calcular envío»
     const franja = cfg.franjas.find((f) => f.id === st.franja);
     const problemas = [];
     if (!st.modo || !st.date || !franja) problemas.push("Elegí el día y el horario.");
@@ -436,18 +439,13 @@ function mostrarCheckout() {
           h("output", { text: String(l.qty) }),
           h("button", { type: "button", "aria-label": "Uno más", disabled: libres(p) <= 0, onclick: () => { l.qty++; persist(); pintar(); } }, icon(IC.mas))));
     });
-    if (cfg.minimo > 0 && sub < cfg.minimo) problemas.push(`La compra mínima es de ${money(cfg.minimo)} (te faltan ${money(cfg.minimo - sub)}).`);
+    if (r.minimoFalta) problemas.push(`La compra mínima es de ${money(cfg.minimo)} (te faltan ${money(r.minimoFalta)}).`);
 
     // Solo cambian las opciones que se ofrecen: dependen de lo que el vendedor configuró para este tipo de pedido
     // (retiro o envío). Si la opción elegida deja de ofrecerse, se vuelve a elegir; si queda una sola, queda elegida.
-    const cobro = { pago: { efectivo: cfg.efectivo, sena: cfg.sena } };
-    const metodos = cfg.metodos.filter((m) => m !== "efectivo" || efectivoOfrecido(cobro, st.modo, total));
-    if (form.metodo && !metodos.includes(form.metodo)) form.metodo = null;
-    if (!form.metodo && metodos.length === 1) form.metodo = metodos[0];
-    const ahora = form.metodo ? upfront(cobro, form.metodo, total, st.modo) : 0;
     const metodoBox = h("fieldset", { class: "metodos" }, h("legend", { text: "¿Cómo pagás?" }),
       metodos.map((m) => {
-        const ad = upfront(cobro, m, total, st.modo);
+        const ad = r.adelanto[m];
         const alRecibir = st.modo === "envio" ? "recibir" : "retirar";
         const det = m === "mercadopago"
           ? (ad < total ? `Pagás ahora una seña de ${money(ad)} y el resto al ${alRecibir}. Se confirma al instante.` : "Pagás ahora con tarjeta, débito o dinero en cuenta. Se confirma al instante.")
@@ -463,7 +461,7 @@ function mostrarCheckout() {
           h("span", {}, h("b", { text: m === "efectivo" ? PAGAR_EFECTIVO[st.modo] : METODO_LABEL[m] }), h("small", { text: det })));
       }),
       // Si por la configuración del negocio no queda ninguna forma de pago (por ejemplo, Mercado Pago desconectado), no se deja al cliente sin explicación
-      metodos.length ? null : h("p", { class: "mini", text: "Por ahora este pedido no se puede pagar desde la web. Escribinos por WhatsApp y lo resolvemos." }));
+      r.sePuedePagar ? null : h("p", { class: "mini", text: "Por ahora este pedido no se puede pagar desde la web. Escribinos por WhatsApp y lo resolvemos." }));
 
     const politica = cfg.politica
       ? h("div", { class: "politica" },
@@ -472,7 +470,7 @@ function mostrarCheckout() {
       : null;
 
     go.textContent = form.metodo === "mercadopago" && ahora > 0 ? `Ir a pagar ${money(ahora)}` : "Confirmar pedido";
-    go.disabled = problemas.length > 0 || !metodos.length; // sin ninguna forma de pago no se puede confirmar
+    go.disabled = problemas.length > 0 || !r.sePuedePagar; // sin ninguna forma de pago no se puede confirmar
 
     fill(caja, 
       h("button", { type: "button", class: "volver", onclick: volver }, icon(IC.atras), "Seguir comprando"),
@@ -493,13 +491,13 @@ function mostrarCheckout() {
             h("div", { class: "btn-row" },
               h("button", { type: "button", class: "btn btn--ghost", id: "calc-envio", text: "Calcular envío", onclick: calcularEnvio }),
               h("button", { type: "button", class: "btn btn--ghost", id: "usar-ubicacion", text: "Usar mi ubicación", onclick: usarUbicacion })),
-            calcVigente()
-              ? h("p", { class: st.calc.fuera ? "err-txt" : "info", role: "status" },
-                  st.calc.fuera
-                    ? `Tu dirección queda a ${st.calc.kmTxt} y llegamos hasta ${st.calc.maxKmTxt}. Escribinos por WhatsApp y vemos cómo hacerlo.`
-                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. ${st.calc.gps ? "Usamos tu ubicación" + (st.calc.precision ? ` (precisión ±${metros(st.calc.precision)})` : "") : "Ubicamos"}: ${st.calc.label}`)
+            medido
+              ? h("p", { class: medido.fuera ? "err-txt" : "info", role: "status" },
+                  medido.fuera
+                    ? `Tu dirección queda a ${medido.kmTxt} y llegamos hasta ${medido.maxKmTxt}. Escribinos por WhatsApp y vemos cómo hacerlo.`
+                    : `Queda a ${medido.kmTxt}: envío ${medido.precio ? money(medido.precio) : "gratis"}${medido.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. ${st.calc.gps ? "Usamos tu ubicación" + (st.calc.precision ? ` (precisión ±${metros(st.calc.precision)})` : "") : "Ubicamos"}: ${st.calc.label}`)
               : null,
-            calcVigente() && st.calc.aprox && !st.calc.fuera
+            medido && !medido.fuera && st.calc.aprox
               ? h("p", { class: "info info--aviso", role: "status", text: "Ojo: no encontramos el número exacto, así que la distancia es aproximada. Fijate que lo que dice «Ubicamos» sea tu calle, o tocá «Usar mi ubicación» si estás en el lugar de entrega." })
               : null)
         : null,
@@ -515,7 +513,7 @@ function mostrarCheckout() {
         st.modo === "envio" ? h("p", {}, h("span", { text: "Envío" }), h("span", { text: calcOk ? (envio ? money(envio) : "Gratis") : porBarrio ? "Elegí tu barrio" : "Calculá el envío" })) : null,
         h("p", { class: "total" }, h("span", { text: "Total" }), h("b", { text: money(total) })),
         form.metodo && ahora > 0 && ahora < total ? h("p", { class: "sub" }, h("span", { text: "Pagás ahora" }), h("span", { text: money(ahora) })) : null,
-        form.metodo && ahora < total ? h("p", { class: "sub" }, h("span", { text: `Pagás al ${st.modo === "envio" ? "recibir" : "retirar"}` }), h("span", { text: money(total - ahora) })) : null),
+        form.metodo && ahora < total ? h("p", { class: "sub" }, h("span", { text: `Pagás al ${st.modo === "envio" ? "recibir" : "retirar"}` }), h("span", { text: money(r.alRecibir) })) : null),
       politica,
       problemas.length ? h("ul", { class: "problemas" }, problemas.map((t) => h("li", { text: t }))) : null,
       err, go);
@@ -527,7 +525,7 @@ function mostrarCheckout() {
     if (cfg.politica && !form.acepta) { err.textContent = "Para seguir, aceptá las condiciones del pedido."; return; }
     if (st.modo === "envio" && porBarrio && !barrioSel()) { err.textContent = "Elegí tu barrio para calcular el envío."; return; }
     if (st.modo === "envio" && !direccionCompleta(form.direccion)) { err.textContent = MSG_DIRECCION; return; }
-    if (st.modo === "envio" && !envioListo()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
+    if (st.modo === "envio" && !zonaEnvio()) { err.textContent = "Calculá el envío con tu dirección antes de confirmar."; return; }
     go.disabled = true;
     const prev = go.textContent;
     go.textContent = "Enviando…";

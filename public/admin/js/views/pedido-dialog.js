@@ -1,5 +1,5 @@
 // Ventana de un pedido: todo lo que se puede hacer con él, en un solo lugar.
-import { METODO_LABEL, STATUS_LABEL, dowOf, isDateKey, money, saldoDe, todayAR, addDays } from "../../../shared/rules.mjs";
+import { METODO_LABEL, STATUS_LABEL, franjasQueAplican, money, saldoDe, todayAR, addDays } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { chip, fechaLarga, franjaTxt, h, openDialog, pagoChip, toast, fill } from "../ui.js";
 import { mensajes, waUrl } from "../messages.js";
@@ -111,7 +111,7 @@ export function openPedido(o, { cfg, onChange }) {
         const franja = h("select");
         const llenar = () => {
           const d = fecha.value;
-          const fs = isDateKey(d) ? cfg.franjas.filter((f) => (!f.dias.length || f.dias.includes(dowOf(d))) && (f.tipo === "ambos" || f.tipo === cur.modo)) : [];
+          const fs = franjasQueAplican(cfg, d, cur.modo);
           fill(franja, ...fs.map((f) => h("option", { value: f.id, text: franjaTxt(f), selected: f.id === cur.franja.id })));
         };
         fecha.addEventListener("change", llenar);

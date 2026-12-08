@@ -1,11 +1,11 @@
 // Cargar un pedido a mano (lo que entra por WhatsApp, teléfono o en el local).
-import { dowOf, isDateKey, kmTxt, money, shippingCost, todayAR, tramoPara, unitPrice } from "../../../shared/rules.mjs";
+import { enviaPorBarrio, envioMaxKm, franjasQueAplican, kmTxt, money, shippingCost, todayAR, tramoPara, unitPrice, zonaDeEnvio } from "../../../shared/rules.mjs";
 import { api } from "../api.js";
 import { franjaTxt, h, openDialog, toast, fill } from "../ui.js";
 
 export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
   const activos = productos.filter((p) => p.activo);
-  const porBarrio = cfg.envio.metodo === "barrios"; // el envío se cobra por barrio (si no, por distancia)
+  const porBarrio = enviaPorBarrio(cfg.envio); // el envío se cobra por barrio (si no, por distancia)
   const d = { modo: cfg.retiro.enabled ? "retiro" : "envio", date, franja: "", km: "", barrio: "", piso: "", direccion: "", name: "", phone: "", nota: "", metodo: "efectivo", pagado: "nada", items: [] };
 
   openDialog("Nuevo pedido", (close) => {
@@ -23,13 +23,12 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
         return s + unitPrice(p, chosen) * it.qty;
       }, 0);
       const km = Number(d.km);
-      const t = !porBarrio && d.modo === "envio" && d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
-      const bar = porBarrio && d.modo === "envio" ? cfg.envio.barrios.find((x) => x.id === d.barrio) : null;
-      const z = bar ? { precio: bar.precio, gratisDesde: cfg.envio.gratisDesde } : t ? { precio: t.precio, gratisDesde: cfg.envio.gratisDesde } : null;
+      // La misma cuenta que hace el servidor al guardar el pedido (si todavía falta el barrio o el km, el envío no suma)
+      const z = d.modo === "envio" ? zonaDeEnvio(cfg.envio, { barrio: d.barrio, km: d.km !== "" && km > 0 ? km : null }).zona : null;
       total.textContent = money(sub + shippingCost(z, sub));
     };
     const llenarFranjas = () => {
-      const fs = isDateKey(d.date) ? cfg.franjas.filter((f) => (!f.dias.length || f.dias.includes(dowOf(d.date))) && (f.tipo === "ambos" || f.tipo === d.modo)) : [];
+      const fs = franjasQueAplican(cfg, d.date, d.modo);
       if (!fs.some((f) => f.id === d.franja)) d.franja = fs[0]?.id || "";
       fill(franjaSel, ...(fs.length ? fs.map((f) => h("option", { value: f.id, text: franjaTxt(f), selected: f.id === d.franja })) : [h("option", { value: "", text: "Sin horarios ese día" })]));
     };
@@ -38,7 +37,7 @@ export function openNuevoPedido({ cfg, productos, date = todayAR(), onDone }) {
       const km = Number(d.km);
       const t = d.km !== "" && km > 0 ? tramoPara(cfg.envio, km) : null;
       kmInfo.textContent = d.km === "" ? "Calculá la distancia con la dirección, o escribila vos en km."
-        : t ? `Envío: ${t.precio ? money(t.precio) : "gratis"} (tramo hasta ${kmTxt(t.km)}).` : `Queda más lejos de lo que cubren los tramos (hasta ${kmTxt(cfg.envio.tramos.at(-1)?.km || 0)}).`;
+        : t ? `Envío: ${t.precio ? money(t.precio) : "gratis"} (tramo hasta ${kmTxt(t.km)}).` : `Queda más lejos de lo que cubren los tramos (hasta ${kmTxt(envioMaxKm(cfg.envio))}).`;
       calcular();
     };
     const kmInput = h("input", { type: "number", step: "0.1", min: "0", inputmode: "decimal", value: d.km, oninput: (e) => { d.km = e.target.value; pintarZona(); } });
