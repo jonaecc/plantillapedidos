@@ -5,6 +5,7 @@ import {
 } from "../shared/rules.mjs";
 import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
+import { mensajeUbicacion, medirUbicacion, metros } from "../shared/ubicacion.mjs";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app");
@@ -353,34 +354,36 @@ function mostrarCheckout() {
     pintar();
   };
 
-  // Medir con la ubicación del celular (el navegador pide permiso al cliente)
-  const usarUbicacion = (e) => {
+  // Medir con la ubicación del celular (el navegador pide permiso al cliente).
+  // Se espera a que el GPS dé una lectura precisa: la primera que entrega el celular suele ser aproximada (antenas o wifi).
+  const usarUbicacion = async (e) => {
     err.textContent = "";
-    if (!navigator.geolocation) { err.textContent = "Tu navegador no permite compartir la ubicación. Escribí la dirección."; return; }
     const btn = e.target;
     btn.disabled = true;
     btn.textContent = "Buscando tu ubicación…";
-    navigator.geolocation.getCurrentPosition(async (pos) => {
-      try {
-        const lat = Math.round(pos.coords.latitude * 1e5) / 1e5, lng = Math.round(pos.coords.longitude * 1e5) / 1e5;
-        const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
-        st.calc = { gps: { lat, lng }, dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
-        // Si todavía no escribió una dirección completa, le proponemos la calle que encontró el mapa para que la complete.
-        // Si el mapa no devolvió una calle (solo coordenadas), no se rellena nada: la dirección la escribe el cliente.
-        if (!direccionCompleta(form.direccion) && !/^Ubicación marcada/.test(String(r.label || ""))) {
-          form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
-        }
-        // La ubicación sirve para medir la distancia, pero igual hace falta la dirección con calle y número
-        if (!direccionCompleta(form.direccion)) err.textContent = "Ya medimos la distancia con tu ubicación. Ahora escribí la calle y el número donde entregamos.";
-        persist();
-      } catch (x) { st.calc = null; err.textContent = x.message; }
-      pintar();
-    }, (ex) => {
-      err.textContent = ex.code === 1 ? "No nos diste permiso para ver tu ubicación. Podés escribir la dirección y calcular el envío igual."
-        : "No pudimos obtener tu ubicación. Probá de nuevo o escribí la dirección.";
+    let pos;
+    try {
+      pos = await medirUbicacion({ onProgreso: (m) => { btn.textContent = `Buscando tu ubicación… (±${metros(m)})`; } });
+    } catch (ex) {
+      err.textContent = mensajeUbicacion(ex, { escribir: "Podés escribir la dirección y calcular el envío igual." });
       btn.disabled = false;
       btn.textContent = "Usar mi ubicación";
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+      return;
+    }
+    try {
+      const lat = Math.round(pos.lat * 1e5) / 1e5, lng = Math.round(pos.lng * 1e5) / 1e5;
+      const r = await getJSON(API + "?envioGps=" + lat + "," + lng);
+      st.calc = { gps: { lat, lng }, precision: Math.round(pos.precision), dir: "", km: r.km, kmTxt: r.kmTxt, precio: r.precio, label: r.label, fuera: r.fuera, maxKmTxt: r.maxKmTxt };
+      // Si todavía no escribió una dirección completa, le proponemos la calle que encontró el mapa para que la complete.
+      // Si el mapa no devolvió una calle (solo coordenadas), no se rellena nada: la dirección la escribe el cliente.
+      if (!direccionCompleta(form.direccion) && !/^Ubicación marcada/.test(String(r.label || ""))) {
+        form.direccion = String(r.label || "").split(",").slice(0, 3).join(",").trim().slice(0, 120);
+      }
+      // La ubicación sirve para medir la distancia, pero igual hace falta la dirección con calle y número
+      if (!direccionCompleta(form.direccion)) err.textContent = "Ya medimos la distancia con tu ubicación. Ahora escribí la calle y el número donde entregamos.";
+      persist();
+    } catch (x) { st.calc = null; err.textContent = x.message; }
+    pintar();
   };
 
   // Dirección de entrega y piso/depto (los mismos campos para envío por barrio y por distancia)
@@ -494,7 +497,7 @@ function mostrarCheckout() {
               ? h("p", { class: st.calc.fuera ? "err-txt" : "info", role: "status" },
                   st.calc.fuera
                     ? `Tu dirección queda a ${st.calc.kmTxt} y llegamos hasta ${st.calc.maxKmTxt}. Escribinos por WhatsApp y vemos cómo hacerlo.`
-                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. ${st.calc.gps ? "Usamos tu ubicación" : "Ubicamos"}: ${st.calc.label}`)
+                    : `Queda a ${st.calc.kmTxt}: envío ${st.calc.precio ? money(st.calc.precio) : "gratis"}${st.calc.precio && cfg.envio.gratisDesde && sub >= cfg.envio.gratisDesde ? " (gratis por tu compra)" : ""}. ${st.calc.gps ? "Usamos tu ubicación" + (st.calc.precision ? ` (precisión ±${metros(st.calc.precision)})` : "") : "Ubicamos"}: ${st.calc.label}`)
               : null,
             calcVigente() && st.calc.aprox && !st.calc.fuera
               ? h("p", { class: "info info--aviso", role: "status", text: "Ojo: no encontramos el número exacto, así que la distancia es aproximada. Fijate que lo que dice «Ubicamos» sea tu calle, o tocá «Usar mi ubicación» si estás en el lugar de entrega." })

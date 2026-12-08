@@ -1,5 +1,6 @@
 // Ajustes: tienda abierta/cerrada, días y horarios, retiro y envío, cobros, condiciones y aviso diario.
 import { PAGAR_EFECTIVO, TIPO_PEDIDO, money } from "../../../shared/rules.mjs";
+import { mensajeUbicacion, medirUbicacion, metros } from "../../../shared/ubicacion.mjs";
 import { api } from "../api.js";
 import { DN, fechaLarga, h, toast, fill } from "../ui.js";
 
@@ -101,22 +102,23 @@ export async function render(root, ctx) {
     e.target.disabled = false;
   } });
   // Ubicar el local con el GPS del dispositivo (conviene hacerlo desde el celular, estando en el local)
-  const btnGps = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Usar mi ubicación actual", onclick: (e) => {
+  // Con el local el error se paga caro (todas las distancias salen de ahí): se pide una lectura más precisa que para un cliente
+  const btnGps = h("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Usar mi ubicación actual", onclick: async (e) => {
     const btn = e.target;
-    if (!navigator.geolocation) { toast("Tu navegador no permite compartir la ubicación.", true); return; }
     btn.disabled = true;
-    navigator.geolocation.getCurrentPosition(async (pos) => {
-      try {
-        const r = await api.geocodificarGps(pos.coords.latitude, pos.coords.longitude);
-        d.envio.origen = { direccion: r.label, lat: r.lat, lng: r.lng };
-        pintarUbicado();
-        toast("Local ubicado con tu ubicación actual. Abrí «ver en el mapa» y revisá que sea el lugar correcto");
-      } catch (x) { toast(x.message, true); }
-      btn.disabled = false;
-    }, (ex) => {
-      toast(ex.code === 1 ? "No diste permiso para ver tu ubicación. Podés escribir la dirección." : "No pudimos obtener tu ubicación. Probá de nuevo o escribí la dirección.", true);
-      btn.disabled = false;
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    btn.textContent = "Buscando tu ubicación…";
+    const volver = () => { btn.disabled = false; btn.textContent = "Usar mi ubicación actual"; };
+    let pos;
+    try {
+      pos = await medirUbicacion({ buena: 25, maxima: 80, onProgreso: (m) => { btn.textContent = `Buscando tu ubicación… (±${metros(m)})`; } });
+    } catch (x) { toast(mensajeUbicacion(x, { escribir: "Podés escribir la dirección." }), true); return volver(); }
+    try {
+      const r = await api.geocodificarGps(pos.lat, pos.lng);
+      d.envio.origen = { direccion: r.label, lat: r.lat, lng: r.lng };
+      pintarUbicado();
+      toast(`Local ubicado con tu ubicación actual (precisión ±${metros(pos.precision)}). Abrí «ver en el mapa» y revisá que sea el lugar correcto`);
+    } catch (x) { toast(x.message, true); }
+    volver();
   } });
   const tramosBox = h("div", { class: "rows" });
   const pintarTramos = () => fill(tramosBox, ...d.envio.tramos.map((t, i) => h("div", { class: "row-edit" },
