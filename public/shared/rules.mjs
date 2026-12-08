@@ -382,14 +382,14 @@ export function orderDays(cfg, now = new Date()) {
   return out;
 }
 
-// Franjas de un día para un modo ("retiro" o "envio"); las que ya empezaron no se ofrecen
+// Franjas que corresponden a un día y a un modo ("retiro" o "envio"), sin mirar la hora. Es la única regla de "qué franja va qué día":
+// la usan la tienda, el servidor y el panel (también al cargar o reprogramar un pedido a mano).
+export const franjasQueAplican = (cfg, date, modo) =>
+  isDateKey(date) ? cfg.franjas.filter((f) => (!f.dias.length || f.dias.includes(dowOf(date))) && (f.tipo === "ambos" || f.tipo === modo)) : [];
+
+// Lo mismo, pero las que ya empezaron no se ofrecen
 export const franjasDelDia = (cfg, date, modo, now = new Date()) =>
-  cfg.franjas.filter(
-    (f) =>
-      (!f.dias.length || f.dias.includes(dowOf(date))) &&
-      (f.tipo === "ambos" || f.tipo === modo) &&
-      atMs(date, f.desde) > now.getTime()
-  );
+  franjasQueAplican(cfg, date, modo).filter((f) => atMs(date, f.desde) > now.getTime());
 
 // ¿Se puede pedir este producto para esa fecha? Devuelve null si sí, o el motivo.
 export function productBlock(cfg, p, date, now = new Date()) {
@@ -421,6 +421,29 @@ export function distanciaKm(a, b) {
 }
 export const tramoPara = (envio, km) => envio.tramos.find((t) => km <= t.km) || null;
 export const envioMaxKm = (envio) => envio.tramos.at(-1)?.km ?? 0;
+// ¿El envío se cobra por barrio (lista del vendedor) en vez de por distancia?
+export const enviaPorBarrio = (envio) => envio.metodo === "barrios";
+
+// Lo que se responde al medir una distancia: cuánto es, si llegamos y cuánto cuesta (una sola forma para la tienda y el panel)
+export function envioPorKm(envio, km) {
+  const t = tramoPara(envio, km);
+  return { km, kmTxt: kmTxt(km), fuera: !t, maxKm: envioMaxKm(envio), maxKmTxt: kmTxt(envioMaxKm(envio)), precio: t ? t.precio : null };
+}
+
+// A dónde y a qué precio se envía: la única cuenta de «barrio o distancia → zona». La usan el servidor (para cobrar), la tienda y el panel
+// (para mostrar el total), así nunca difieren. Devuelve { zona } o { error } con el motivo en palabras para el cliente.
+export function zonaDeEnvio(envio, { barrio, km, porGps = false } = {}) {
+  if (enviaPorBarrio(envio)) {
+    // El precio sale de la lista que cargó el vendedor (nunca del navegador)
+    const b = envio.barrios.find((x) => x.id === String(barrio ?? ""));
+    if (!b) return { error: "Elegí tu barrio para calcular el envío." };
+    return { zona: { id: b.id, n: b.n, precio: b.precio, gratisDesde: envio.gratisDesde } };
+  }
+  if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
+  const t = tramoPara(envio, km);
+  if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(envio))}.` };
+  return { zona: { id: "km", n: kmTxt(km) + (porGps ? " · por GPS" : ""), km, precio: t.precio, gratisDesde: envio.gratisDesde } };
+}
 
 export function shippingCost(zona, subtotal) {
   if (!zona) return 0;
@@ -442,6 +465,28 @@ export function upfront(cfg, metodo, total, modo) {
   if (!exigeSena(cfg, modo, total)) return total;
   const raw = (total * cfg.pago.sena[modo].percent) / 100;
   return Math.min(total, Math.max(100, Math.round(raw / 100) * 100));
+}
+
+// Lo que decide la pantalla de confirmar, calculado en un solo lugar (y probado): envío, total, formas de pago que se ofrecen,
+// cuánto se paga ahora y cuánto al recibir. `cfg` es la configuración pública de la tienda (la que baja del servidor).
+// El servidor igual lo vuelve a calcular al tomar el pedido: esto solo sirve para mostrar y avisar rápido.
+export function resumenPedido(cfg, { modo, subtotal, zona = null, metodo = null }) {
+  const envio = modo === "envio" ? shippingCost(zona, subtotal) : 0;
+  const total = subtotal + envio;
+  const cobro = { pago: { efectivo: cfg.efectivo, sena: cfg.sena } };
+  // Se ofrecen los medios que el vendedor activó para este tipo de pedido y este total (con seña obligatoria no hay efectivo)
+  const metodos = cfg.metodos.filter((m) => m !== "efectivo" || efectivoOfrecido(cobro, modo, total));
+  // Si el medio elegido ya no se ofrece, hay que elegir de nuevo; si queda uno solo, queda elegido
+  const elegido = metodo && metodos.includes(metodo) ? metodo : metodos.length === 1 ? metodos[0] : null;
+  const adelanto = Object.fromEntries(metodos.map((m) => [m, upfront(cobro, m, total, modo)]));
+  const ahora = elegido ? adelanto[elegido] : 0;
+  return {
+    envio, total, metodos, metodo: elegido, adelanto, ahora,
+    alRecibir: elegido ? total - ahora : 0,
+    minimoFalta: cfg.minimo > 0 && subtotal < cfg.minimo ? cfg.minimo - subtotal : 0,
+    // Sin ninguna forma de pago (por ejemplo, Mercado Pago desconectado) no se puede confirmar desde la web
+    sePuedePagar: metodos.length > 0,
+  };
 }
 
 // Medios de pago que ve el cliente (Mercado Pago solo si además está conectado).
@@ -485,8 +530,7 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
   const fechaOk = manual ? isDateKey(date) && date >= todayAR(now) && !dayClosed(cfg, date) : orderDays(cfg, now).includes(date);
   if (!fechaOk) return { error: "Esa fecha no está disponible." };
 
-  const franja = (manual ? cfg.franjas.filter((f) => (!f.dias.length || f.dias.includes(dowOf(date))) && (f.tipo === "ambos" || f.tipo === modo)) : franjasDelDia(cfg, date, modo, now))
-    .find((f) => f.id === b.franja);
+  const franja = (manual ? franjasQueAplican(cfg, date, modo) : franjasDelDia(cfg, date, modo, now)).find((f) => f.id === b.franja);
   if (!franja) return { error: "Elegí una franja horaria disponible." };
 
   if (!Array.isArray(b.items) || !b.items.length) return { error: "Tu pedido está vacío." };
@@ -521,24 +565,15 @@ export function validateOrder(b, cfg, products, { now = new Date(), mpReady = tr
 
   let zona = null, direccion = "";
   if (modo === "envio") {
-    const porBarrio = cfg.envio.metodo === "barrios";
-    // Por barrio: primero se elige el barrio; el precio sale de la lista que cargó el vendedor (nunca del navegador)
-    const barrio = porBarrio ? cfg.envio.barrios.find((x) => x.id === String(b.barrio ?? "")) : null;
-    if (porBarrio && !barrio) return { error: "Elegí tu barrio para calcular el envío." };
     direccion = text(b.direccion, 120);
     if (!direccionCompleta(direccion)) return { error: MSG_DIRECCION };
     // Piso / depto va aparte (en distancia, para no confundir al mapa); en el pedido queda pegado a la dirección
     const piso = text(b.piso, 40);
     if (piso) direccion = `${direccion} · ${piso}`;
-    if (barrio) {
-      zona = { id: barrio.id, n: barrio.n, precio: barrio.precio, gratisDesde: cfg.envio.gratisDesde };
-    } else {
-      // La distancia la calcula el servidor con el mapa (nunca viene del navegador)
-      if (!(typeof km === "number" && km >= 0 && km <= 500)) return { error: "No pudimos calcular la distancia a tu dirección. Revisá que tenga calle, número y localidad." };
-      const t = tramoPara(cfg.envio, km);
-      if (!t) return { error: `Tu dirección queda a ${kmTxt(km)} y llegamos hasta ${kmTxt(envioMaxKm(cfg.envio))}.` };
-      zona = { id: "km", n: kmTxt(km) + (porGps ? " · por GPS" : ""), km, precio: t.precio, gratisDesde: cfg.envio.gratisDesde };
-    }
+    // Por barrio, el precio sale de la lista; por distancia, el km lo calculó el servidor con el mapa (nunca viene del navegador)
+    const z = zonaDeEnvio(cfg.envio, { barrio: b.barrio, km, porGps });
+    if (z.error) return { error: z.error };
+    zona = z.zona;
   }
   const envio = shippingCost(zona, subtotal);
 

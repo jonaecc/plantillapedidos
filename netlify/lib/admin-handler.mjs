@@ -1,6 +1,6 @@
 // API del panel: /api/admin/*  (solo con sesión iniciada, salvo login).
 import {
-  STATUSES, addDays, dayClosed, distanciaKm, dowOf, envioMaxKm, isDateKey, kmTxt, normalizeConfig, normalizeProduct, text, todayAR, tramoPara, validateOrder, ID_RE,
+  STATUSES, addDays, dayClosed, distanciaKm, envioPorKm, franjasQueAplican, isDateKey, normalizeConfig, normalizeProduct, text, todayAR, validateOrder, ID_RE,
 } from "../../public/shared/rules.mjs";
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { json, readJson } from "./http.mjs";
@@ -233,7 +233,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
           }
           const date = String(b.date || "");
           if (!isDateKey(date) || date < hoy || dayClosed(cfg, date)) return json({ error: "Esa fecha no está disponible." }, 400);
-          const f = cfg.franjas.find((x) => x.id === b.franja && (!x.dias.length || x.dias.includes(dowOf(date))) && (x.tipo === "ambos" || x.tipo === rec.modo));
+          const f = franjasQueAplican(cfg, date, rec.modo).find((x) => x.id === b.franja);
           if (!f) return json({ error: "Elegí una franja horaria de ese día." }, 400);
           if (date === rec.date && f.id === rec.franja.id) return json({ error: "Elegí una fecha o franja distinta a la actual." }, 400);
           const r = await moveOrder(stores, cfg, products, key, rec, { date, franja: { id: f.id, desde: f.desde, hasta: f.hasta } }, { force: b.forzar === true });
@@ -276,9 +276,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       try { g = await ubicar(direccion, route === "envio-calcular" ? cfg.envio.origen : null); } catch { return json({ error: "No pudimos consultar el mapa en este momento. Probá de nuevo en un minuto." }, 503); }
       if (!g) return json({ error: "No encontramos esa dirección en el mapa. Probá con calle, número y localidad." }, 404);
       if (route === "geocodificar") return json({ ok: true, lat: g.lat, lng: g.lng, label: g.label, aprox: g.aprox === true });
-      const km = distanciaKm(cfg.envio.origen, g);
-      const t = tramoPara(cfg.envio, km);
-      return json({ ok: true, km, kmTxt: kmTxt(km), label: g.label, aprox: g.aprox === true, fuera: !t, maxKmTxt: kmTxt(envioMaxKm(cfg.envio)), precio: t ? t.precio : null });
+      return json({ ok: true, ...envioPorKm(cfg.envio, distanciaKm(cfg.envio.origen, g)), label: g.label, aprox: g.aprox === true });
     }
 
     // ---------- Cupos de un día (para ver cuánto queda) ----------
