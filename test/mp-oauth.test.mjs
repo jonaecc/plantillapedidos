@@ -4,7 +4,7 @@ import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { makeMp } from "../netlify/lib/mp.mjs";
 import {
   CONN_KEY, CALLBACK_PATH, createOauthCallbackHandler, loadConnection, makeOAuth, resolveMp, saveConnection, startConnect,
-} from "../netlify/lib/mp-oauth.mjs";
+} from "../core/mp-oauth.mjs";
 import { fakeStores } from "./helpers.mjs";
 
 const SECRET = "secreto-de-la-app-1234567890";

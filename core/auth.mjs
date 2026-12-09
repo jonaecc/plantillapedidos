@@ -1,3 +1,4 @@
+import { APP_ID } from "../app.mjs";
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 
 export const COOKIE = "tx_session";
@@ -21,7 +22,7 @@ export const checkPassword = (adminToken, given) => panelEnabled(adminToken) && 
 function secretFor(adminToken, sessionSecret) {
   return sessionSecret && sessionSecret.length >= 16
     ? sessionSecret
-    : createHmac("sha256", adminToken).update("pedidos-session-key").digest("hex");
+    : createHmac("sha256", adminToken).update(`${APP_ID}-session-key`).digest("hex");
 }
 // "epoch" cambia cuando se activa o desactiva el segundo paso: todas las sesiones abiertas antes dejan de valer.
 const sign = (secret, exp, epoch = "") => b64(createHmac("sha256", secret).update(epoch ? `v1.${exp}.${epoch}` : `v1.${exp}`).digest());

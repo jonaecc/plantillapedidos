@@ -8,7 +8,7 @@ Este repositorio es una tienda de pedidos con fecha de retiro para un negocio ch
 - `public/`: la web (tienda en `index.html` + `js/tienda.js`; panel en `admin/`). Los textos del panel están en `public/admin/js/views/` y los mensajes de WhatsApp en `public/admin/js/messages.js`.
 - `public/shared/rules.mjs`: reglas compartidas (fechas, cupos, validación del pedido, seña). Un cambio acá afecta a la tienda y al servidor a la vez.
 - `netlify/`: funciones del servidor (pedidos, panel, fotos, Mercado Pago, aviso diario). Tocalas solo si el pedido realmente lo necesita.
-- `core/`: código común a todas las plantillas (respuestas HTTP, mails, segundo paso 2FA, aviso de pagos). No lo cambies dentro de un negocio: leé `core/LEEME.md`.
+- `core/`: código común a todas las plantillas (respuestas HTTP, mails, ingreso al panel, segundo paso 2FA, conexión y aviso de pagos de Mercado Pago). No lo cambies dentro de un negocio: leé `core/LEEME.md`.
 - `scripts/personalizar.mjs`: corre en cada deploy y genera `css/tokens.css` desde el color. No edites `tokens.css` a mano.
 - `test/`: pruebas automáticas.
 - Detalles técnicos: `docs/DOCUMENTACION-TECNICA.md`.
