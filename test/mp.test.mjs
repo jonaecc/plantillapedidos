@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHandler } from "../netlify/lib/handler.mjs";
-import { createWebhookHandler } from "../netlify/lib/mp-webhook.mjs";
+import { createWebhookHandler } from "../core/mp-webhook.mjs";
 import { applyPayment, buildPreference, GRACE_MINUTES, listOrphans, parseRef, releaseExpired } from "../netlify/lib/mp.mjs";
 import { findOrder, readLedger } from "../netlify/lib/data.mjs";
 import { normalizeConfig, orderDays } from "../public/shared/rules.mjs";
@@ -169,7 +169,7 @@ test("pantalla de retorno: verifica el pago contra Mercado Pago, nunca por la UR
 test("webhook: consulta el pago a la API y confirma; ignora avisos raros", async () => {
   const { stores, post, mp } = await setup();
   const { body } = await post();
-  const wh = createWebhookHandler(stores, { mp });
+  const wh = createWebhookHandler(stores, { mp, applyPayment });
   const call = async (b, qs = "") => (await wh(new Request("http://x/api/mp/webhook" + qs, { method: "POST", body: JSON.stringify(b) }))).json();
   assert.equal((await call({ type: "payment", data: { id: "abc" } })).ignored, true);
   assert.equal((await call({ type: "merchant_order", data: { id: "123" } })).ignored, true);
@@ -178,7 +178,7 @@ test("webhook: consulta el pago a la API y confirma; ignora avisos raros", async
   assert.equal((await call({}, "?topic=payment&id=4242")).outcome, "confirmed");
   assert.equal((await wh(new Request("http://x/api/mp/webhook"))).status, 405);
   // Mercado Pago caído: 500 para que reintente
-  const caido = createWebhookHandler(stores, { mp: fakeMp({ failGet: true }) });
+  const caido = createWebhookHandler(stores, { mp: fakeMp({ failGet: true }), applyPayment });
   assert.equal((await caido(new Request("http://x/api/mp/webhook", { method: "POST", body: JSON.stringify({ type: "payment", data: { id: "4242" } }) }))).status, 500);
 });
 

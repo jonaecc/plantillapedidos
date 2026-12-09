@@ -1,6 +1,6 @@
 import { getStore } from "@netlify/blobs";
 import { createAdminHandler } from "../lib/admin-handler.mjs";
-import { makeMailer } from "../lib/mail.mjs";
+import { makeMailer } from "../../core/mail.mjs";
 import { mpFromEnv } from "../lib/mp-oauth.mjs";
 import { makeStores } from "../lib/stores.mjs";
 

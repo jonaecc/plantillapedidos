@@ -1,5 +1,5 @@
 // Fotos de productos: se suben desde el panel (achicadas en el navegador) y se sirven en /fotos/<id>.
-import { json } from "./http.mjs";
+import { json } from "../../core/http.mjs";
 import { randomId } from "../../public/shared/rules.mjs";
 
 export const MAX_FOTO_BYTES = 900 * 1024; // el panel las achica a ~1200 px antes de subirlas

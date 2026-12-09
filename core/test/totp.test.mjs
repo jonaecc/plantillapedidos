@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { base32Decode, base32Encode, codeFor, newSecret, otpauthUrl, stepAt, verifyCode } from "../netlify/lib/totp.mjs";
+import { base32Decode, base32Encode, codeFor, newSecret, otpauthUrl, stepAt, verifyCode } from "../totp.mjs";
 
 // Claves de prueba oficiales del estándar RFC 6238 (secreto "12345678901234567890", código de 8 dígitos)
 const RFC = base32Encode(Buffer.from("12345678901234567890"));

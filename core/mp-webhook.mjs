@@ -1,9 +1,10 @@
 // Aviso de pago de Mercado Pago: /api/mp/webhook
 // El aviso solo dice "hay novedades del pago N". Todo lo demás se consulta a la API de Mercado Pago con nuestra clave.
 import { json } from "./http.mjs";
-import { applyPayment } from "./mp.mjs";
 
-export function createWebhookHandler(stores, { mp = null } = {}) {
+// "applyPayment" es el de cada plantilla (qué pasa con el pedido/turno/reserva cuando entra un pago): se lo pasa quien arma el handler.
+export function createWebhookHandler(stores, { mp = null, applyPayment } = {}) {
+  if (typeof applyPayment !== "function") throw new Error("createWebhookHandler necesita applyPayment");
   return async (req) => {
     if (req.method !== "POST") return json({ error: "Método no permitido." }, 405);
     const url = new URL(req.url);

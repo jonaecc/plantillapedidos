@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { createHandler } from "../netlify/lib/handler.mjs";
 import { createFotoHandler } from "../netlify/lib/fotos.mjs";
-import { codeFor, stepAt } from "../netlify/lib/totp.mjs";
+import { codeFor, stepAt } from "../core/totp.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed } from "./helpers.mjs";
 
