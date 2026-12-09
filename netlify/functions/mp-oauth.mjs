@@ -1,5 +1,5 @@
 import { getStore } from "@netlify/blobs";
-import { CALLBACK_PATH, createOauthCallbackHandler, makeOAuth } from "../lib/mp-oauth.mjs";
+import { CALLBACK_PATH, createOauthCallbackHandler, makeOAuth } from "../../core/mp-oauth.mjs";
 import { makeStores } from "../lib/stores.mjs";
 
 export const config = {

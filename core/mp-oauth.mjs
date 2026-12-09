@@ -1,7 +1,8 @@
 // Conexión de la cuenta de Mercado Pago de cada negocio con UNA aplicación compartida (OAuth).
 // El dueño de la aplicación carga MP_CLIENT_ID y MP_CLIENT_SECRET en cada sitio; cada negocio toca
 // "Conectar con Mercado Pago", autoriza la aplicación y el sistema guarda SU token (cifrado) para cobrar en SU cuenta.
-import { makeMp } from "./mp.mjs";
+import { APP_ID } from "../app.mjs";
+import { makeMp } from "./mp-client.mjs";
 
 const AUTH_URL = "https://auth.mercadopago.com/authorization";
 const TOKEN_URL = "https://api.mercadopago.com/oauth/token";
@@ -9,7 +10,7 @@ export const CONN_KEY = "mp_connection"; // en el almacén "config"
 const STATE_PREFIX = "oauthstate_"; // en el almacén "limites": un código de un solo uso por intento de conexión
 const STATE_TTL_MS = 10 * 60 * 1000;
 const REFRESH_BEFORE_MS = 7 * 24 * 3600 * 1000; // se renueva el token cuando faltan menos de 7 días
-const RETRY_REFRESH_MS = 10 * 60 * 1000; // si la renovación falla, no se insiste en cada pedido
+const RETRY_REFRESH_MS = 10 * 60 * 1000; // si la renovación falla, no se insiste en cada cobro
 export const CALLBACK_PATH = "/api/mp/oauth/callback";
 
 const b64 = (buf) => Buffer.from(buf).toString("base64");
@@ -47,7 +48,7 @@ export function makeOAuth({ clientId = "", clientSecret = "", fetchImpl = global
 
 // ---------- Token guardado, cifrado (AES-GCM, clave derivada del client_secret) ----------
 async function key(secret) {
-  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("pedidos-mp-conexion:" + secret));
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${APP_ID}-mp-conexion:` + secret));
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 export async function saveConnection(stores, secret, conn) {
@@ -67,7 +68,7 @@ export async function loadConnection(stores, secret) {
 }
 export const deleteConnection = (stores) => stores.config.delete(CONN_KEY);
 
-// ---------- Qué cuenta de Mercado Pago usar en este pedido ----------
+// ---------- Qué cuenta de Mercado Pago usar en este cobro ----------
 // Primero la cuenta conectada por OAuth; si no hay, el MP_ACCESS_TOKEN cargado en Netlify (cuenta propia).
 export async function resolveMp({ stores, oauth, secret = "", envToken = "", fetchImpl = globalThis.fetch, now = Date.now() }) {
   let needsReconnect = false;
