@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs core/test/*.test.mjs",
-    "personalizar": "node scripts/personalizar.mjs",
-    "dev": "node scripts/personalizar.mjs && netlify dev"
+    "personalizar": "node core/personalizar.mjs",
+    "dev": "node core/personalizar.mjs && netlify dev"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.12"

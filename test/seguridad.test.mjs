@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { createHandler } from "../netlify/lib/handler.mjs";
-import { createFotoHandler } from "../netlify/lib/fotos.mjs";
+import { createFotoHandler } from "../core/fotos.mjs";
 import { codeFor, stepAt } from "../core/totp.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed } from "./helpers.mjs";

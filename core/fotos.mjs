@@ -1,6 +1,9 @@
-// Fotos de productos: se suben desde el panel (achicadas en el navegador) y se sirven en /fotos/<id>.
-import { json } from "../../core/http.mjs";
-import { randomId } from "../../public/shared/rules.mjs";
+// Fotos: se suben desde el panel (achicadas en el navegador) y se sirven en /fotos/<id>.
+import { json } from "./http.mjs";
+
+// Sin letras ni números que se confunden (l, 1, o, 0). Todo en minúscula: tiene que cumplir FOTO_ID_RE.
+const ALFA = "abcdefghijkmnpqrstuvwxyz23456789";
+const nuevoId = (n = 20) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => ALFA[b % ALFA.length]).join("");
 
 export const MAX_FOTO_BYTES = 900 * 1024; // el panel las achica a ~1200 px antes de subirlas
 export const FOTO_ID_RE = /^[a-z0-9]{10,40}$/;
@@ -23,7 +26,7 @@ export async function saveFoto(stores, req) {
   if (buf.byteLength > MAX_FOTO_BYTES) return { error: "La foto es muy pesada (máximo 900 KB).", status: 413 };
   const type = imageType(buf);
   if (!type) return { error: "Usá una foto en formato JPG, PNG o WebP.", status: 415 };
-  const id = randomId("", 20);
+  const id = nuevoId(20);
   await stores.fotos.set(id, buf, { metadata: { type } });
   return { id };
 }

@@ -9,14 +9,14 @@ Este repositorio es una tienda de pedidos con fecha de retiro para un negocio ch
 - `public/shared/rules.mjs`: reglas compartidas (fechas, cupos, validación del pedido, seña). Un cambio acá afecta a la tienda y al servidor a la vez.
 - `netlify/`: funciones del servidor (pedidos, panel, fotos, Mercado Pago, aviso diario). Tocalas solo si el pedido realmente lo necesita.
 - `core/`: código común a todas las plantillas (respuestas HTTP, mails, ingreso al panel, segundo paso 2FA, conexión y aviso de pagos de Mercado Pago). No lo cambies dentro de un negocio: leé `core/LEEME.md`.
-- `scripts/personalizar.mjs`: corre en cada deploy y genera `css/tokens.css` desde el color. No edites `tokens.css` a mano.
+- `core/personalizar.mjs`: corre en cada deploy y genera `css/tokens.css` desde el color. No edites `tokens.css` a mano.
 - `test/`: pruebas automáticas.
 - Detalles técnicos: `docs/DOCUMENTACION-TECNICA.md`.
 
 ## Reglas
 1. **Nunca** escribas claves, contraseñas ni tokens en ningún archivo (ADMIN_TOKEN, MP_CLIENT_ID, MP_CLIENT_SECRET, MP_ACCESS_TOKEN, RESEND_API_KEY). Van solo en Netlify → Keys and secrets. Si el dueño te pega una clave en el chat, no la uses y pedile que la cambie.
 2. Hacé el cambio más chico que resuelva el pedido. No reorganices ni "mejores" código que no te pidieron.
-3. Antes de terminar, corré `npm test` y `node scripts/personalizar.mjs`. Si algo falla, arreglalo o explicá por qué.
+3. Antes de terminar, corré `npm test` y `node core/personalizar.mjs`. Si algo falla, arreglalo o explicá por qué.
 4. Al terminar, resumí en 2 o 3 líneas simples qué cambiaste y qué tiene que revisar el dueño en la vista previa.
 5. Los textos visibles van en español rioplatense (vos), igual que el resto de la web.
 6. Si el pedido es ambiguo o puede romper pedidos, cupos o cobros, preguntá antes de cambiar.

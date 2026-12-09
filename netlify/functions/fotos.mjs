@@ -1,5 +1,5 @@
 import { getStore } from "@netlify/blobs";
-import { createFotoHandler } from "../lib/fotos.mjs";
+import { createFotoHandler } from "../../core/fotos.mjs";
 import { makeStores } from "../lib/stores.mjs";
 
 export const config = {

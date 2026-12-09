@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { construir, paleta } from "../scripts/personalizar.mjs";
+import { construir, paleta } from "../personalizar.mjs";
 
-const ORIGEN = new URL("../public", import.meta.url).pathname;
+const ORIGEN = new URL("../../public", import.meta.url).pathname;
 const html = (dir, rel) => readFileSync(join(dir, rel), "utf8");
 
 test("la plantilla se personaliza sin dejar marcadores sueltos", async () => {

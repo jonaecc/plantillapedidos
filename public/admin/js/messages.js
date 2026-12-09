@@ -1,6 +1,6 @@
 // Mensajes de WhatsApp listos para enviar. Quien atiende los ve armados y toca "Enviar": no escribe nada a mano.
 import { waDigits, money, itemText, saldoDe } from "../../shared/rules.mjs";
-import { fechaLarga, franjaTxt } from "../../shared/dom.js";
+import { fechaLarga, franjaTxt } from "../../core/dom.js";
 
 const first = (name) => String(name || "").split(" ")[0];
 

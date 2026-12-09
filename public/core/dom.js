@@ -1,6 +1,14 @@
 // Piezas de interfaz compartidas por la tienda y el panel.
 // Todo el texto entra como textContent (nunca innerHTML): lo que escriban los clientes no puede inyectar código.
-import { parseKey, dowOf } from "./rules.mjs";
+// Fechas "AAAA-MM-DD" (core no depende de las reglas de cada negocio, por eso las dos que necesita están acá).
+const parseKey = (k) => {
+  const [y, m, d] = String(k).split("-").map(Number);
+  return { y, m, d };
+};
+const dowOf = (key) => {
+  const { y, m, d } = parseKey(key);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = domingo
+};
 
 export const DN = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 export const DL = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
@@ -16,7 +24,7 @@ export function h(tag, props = {}, ...kids) {
     else if (k === "value" || k === "checked" || k === "disabled" || k === "selected") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return el;
 }
 
@@ -70,7 +78,7 @@ export function toast(msg, error = false) {
   toastTimer = setTimeout(() => t.remove(), error ? 5000 : 2800);
 }
 
-// Guardado local (carrito, último pedido). Si el navegador no deja, la página funciona igual.
+// Guardado local (carrito, últimas reservas, datos del cliente). Si el navegador no deja, la página funciona igual.
 export const local = {
   get(k, fallback = null) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch { return fallback; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento */ } },

@@ -18,7 +18,7 @@ import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs
 import { CALLBACK_PATH, deleteConnection, startConnect } from "../../core/mp-oauth.mjs";
 import { MAIL_ERRORS } from "../../core/mail.mjs";
 import { buildReminderEmail, pedidosDe } from "./reminders.mjs";
-import { deleteFoto, saveFoto } from "./fotos.mjs";
+import { deleteFoto, saveFoto } from "../../core/fotos.mjs";
 
 export const CSRF_HEADER = "pedidos";
 const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
