@@ -25,7 +25,8 @@ netlify/
   functions/mp-oauth.mjs    vuelta de Mercado Pago al conectar una cuenta: /api/mp/oauth/callback
   functions/recordatorio-diario.mjs  correo diario con los pedidos de mañana
   lib/                  handler (tienda), admin-handler, data (pedidos y cupos), mp (cobro y verificación),
-                        mp-oauth, mp-webhook, fotos, metrics, reminders, mail, auth, stores, http
+                        mp-oauth, fotos, metrics, reminders, auth, stores
+core/                 código común a todas las plantillas (ver core/LEEME.md): http, mail, totp (segundo paso), mp-webhook
 test/                   pruebas automáticas (npm test)
 scripts/personalizar.mjs  arma la web con tu nombre, logo y color en cada deploy
 netlify.toml            configuración y cabeceras de seguridad

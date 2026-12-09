@@ -1,5 +1,5 @@
 import { getStore } from "@netlify/blobs";
-import { makeMailer } from "../lib/mail.mjs";
+import { makeMailer } from "../../core/mail.mjs";
 import { runDailyReminder } from "../lib/reminders.mjs";
 import { makeStores } from "../lib/stores.mjs";
 

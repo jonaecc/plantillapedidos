@@ -1,6 +1,7 @@
 import { getStore } from "@netlify/blobs";
-import { createWebhookHandler } from "../lib/mp-webhook.mjs";
+import { createWebhookHandler } from "../../core/mp-webhook.mjs";
 import { mpFromEnv } from "../lib/mp-oauth.mjs";
+import { applyPayment } from "../lib/mp.mjs";
 import { makeStores } from "../lib/stores.mjs";
 
 export const config = {
@@ -11,5 +12,5 @@ export const config = {
 export default async (req) => {
   const stores = makeStores(getStore);
   const { mp } = await mpFromEnv(stores, Netlify.env);
-  return createWebhookHandler(stores, { mp })(req);
+  return createWebhookHandler(stores, { mp, applyPayment })(req);
 };
