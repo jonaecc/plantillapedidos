@@ -7,7 +7,7 @@ import { json, readJson } from "../../core/http.mjs";
 import {
   GLOBAL_2FA, checkPassword, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
   MAX_FAILS, panelEnabled, registerFail, savePending, saveTwoFa,
-} from "./auth.mjs";
+} from "../../core/auth.mjs";
 import { newSecret, otpauthUrl, verifyCode } from "../../core/totp.mjs";
 import {
   archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
@@ -15,10 +15,10 @@ import {
 } from "./data.mjs";
 import { computeMetrics, pagosPendientes } from "./metrics.mjs";
 import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs";
-import { CALLBACK_PATH, deleteConnection, startConnect } from "./mp-oauth.mjs";
+import { CALLBACK_PATH, deleteConnection, startConnect } from "../../core/mp-oauth.mjs";
 import { MAIL_ERRORS } from "../../core/mail.mjs";
 import { buildReminderEmail, pedidosDe } from "./reminders.mjs";
-import { deleteFoto, saveFoto } from "./fotos.mjs";
+import { deleteFoto, saveFoto } from "../../core/fotos.mjs";
 
 export const CSRF_HEADER = "pedidos";
 const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)

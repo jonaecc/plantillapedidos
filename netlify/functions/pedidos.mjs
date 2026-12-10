@@ -1,6 +1,6 @@
 import { getStore } from "@netlify/blobs";
 import { createHandler } from "../lib/handler.mjs";
-import { mpFromEnv } from "../lib/mp-oauth.mjs";
+import { mpFromEnv } from "../../core/mp-oauth.mjs";
 import { makeStores } from "../lib/stores.mjs";
 
 export const config = {

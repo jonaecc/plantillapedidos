@@ -1,5 +1,5 @@
 [build]
-  command = "node scripts/personalizar.mjs"
+  command = "node core/personalizar.mjs"
   publish = "dist"
 
 [build.environment]

@@ -12,11 +12,11 @@
 <link rel="stylesheet" href="../css/base.css">
 <link rel="stylesheet" href="../css/admin.css">
 </head>
-<body class="login">
+<body class="login" data-app="pedidos">
 <form class="login-card" id="f" autocomplete="on">
   <img src="../{{LOGO}}" alt="{{NOMBRE}}" width="84" height="84">
   <h1>Tu panel</h1>
-  <p class="sub">Ingresá tu clave para ver los pedidos.</p>
+  <p class="sub" id="sub">Ingresá tu clave para ver los pedidos.</p>
   <!-- Campo de usuario oculto: ayuda a los gestores de contraseñas a guardar la clave -->
   <input class="vh" type="text" name="username" value="panel" autocomplete="username" tabindex="-1" aria-hidden="true">
   <label class="field"><span>Clave</span>
@@ -26,6 +26,6 @@
   <div class="err" id="err" role="alert" aria-live="polite"></div>
   <button class="btn btn--block" id="go" type="submit">Entrar</button>
 </form>
-<script type="module" src="js/login.js"></script>
+<script type="module" src="../core/login.js"></script>
 </body>
 </html>

@@ -67,7 +67,7 @@ export function paleta(color) {
 export function tokensCss(color) {
   const { claro: c, oscuro: o } = paleta(color);
   const v = (p) => `--bg:${p.bg};--card:${p.card};--tx:${p.tx};--mu:${p.mu};--ac:${p.ac};--ac2:${p.ac2};--bd:${p.bd};--off:${p.off};--er:${p.er};`;
-  return `/* Generado por scripts/personalizar.mjs a partir del color de public/shared/negocio.mjs. No lo edites a mano. */
+  return `/* Generado por core/personalizar.mjs a partir del color de public/shared/negocio.mjs. No lo edites a mano. */
 :root{${v(c)}color-scheme:light dark;
   --ok:#1f8a3c;--warn-bg:#fff1c9;--warn-tx:#6b4a00}
 @media (prefers-color-scheme:dark){:root{${v(o)}

@@ -3,7 +3,7 @@
 import {
   METODO_LABEL, MSG_DIRECCION, PAGAR_EFECTIVO, direccionCompleta, enviaPorBarrio, envioPorKm, franjasDelDia, itemText, kmTxt, money, productBlock, shippingCost, unitPrice, resumenPedido, waDigits, zonaDeEnvio,
 } from "../shared/rules.mjs";
-import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../shared/dom.js";
+import { DN, MN, copiar, fill, fechaCorta, fechaLarga, franjaTxt, h, icon, local, openDialog, toast } from "../core/dom.js";
 import { parseKey, dowOf } from "../shared/rules.mjs";
 import { mensajeUbicacion, medirUbicacion, metros } from "../shared/ubicacion.mjs";
 

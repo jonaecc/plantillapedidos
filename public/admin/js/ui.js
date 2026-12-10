@@ -1,7 +1,7 @@
-// Piezas del panel. Las comunes (h, ventanas, avisos) están en shared/dom.js.
+// Piezas del panel. Las comunes (h, ventanas, avisos) están en core/dom.js.
 import { STATUS_LABEL, METODO_LABEL, money, saldoDe, itemText } from "../../shared/rules.mjs";
-import { h } from "../../shared/dom.js";
-export { h, fill, openDialog, toast, fechaCorta, fechaLarga, franjaTxt, icon, copiar, DN, MN } from "../../shared/dom.js";
+import { h } from "../../core/dom.js";
+export { h, fill, openDialog, toast, fechaCorta, fechaLarga, franjaTxt, icon, copiar, DN, MN } from "../../core/dom.js";
 
 export const chip = (status) => h("span", { class: "chip chip--" + status, text: STATUS_LABEL[status] || status });
 
