@@ -4,6 +4,7 @@ import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { createHandler } from "../netlify/lib/handler.mjs";
 import { createFotoHandler, imageType } from "../core/fotos.mjs";
 import { findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { applyPayment } from "../netlify/lib/mp.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
@@ -114,6 +115,48 @@ test("pagos: transferencia recibida confirma el pedido; cobrar todo deja saldo c
   assert.equal(r.body.pedido.pago.pagado, 0);
   assert.equal((await as("POST", "pedido", { body: { code, action: "pago", monto: "mucho" } })).status, 400);
   assert.equal((await as("GET", "resumen")).body.pagosPendientes.length, 0);
+});
+
+test("una acción del panel no pisa un pago que entra justo en ese momento (y al revés)", async () => {
+  const { as, stores } = await setup({ cfg: { pago: { ...CONFIG.pago, mp: { enabled: true } } } });
+  const pub = createHandler(stores, { mp: { configured: true, createPreference: async () => ({ id: "p1", url: "https://www.mercadopago.com.ar/x" }) }, siteUrl: "https://tienda.ar" });
+  const r = await pub(new Request("http://x/api/pedidos", { method: "POST", body: JSON.stringify({
+    modo: "retiro", date: FUT, franja: "manana01", name: "Ana Pérez", phone: "2944123456", metodo: "mercadopago",
+    items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Chocolate" }] }],
+  }) }), { ip: "3.3.3.3" });
+  const { ref } = await r.json();
+  const code = ref.split(".")[0];
+  const pagoMp = { id: 555, status: "approved", currency_id: "ARS", transaction_amount: 20000, external_reference: ref };
+
+  // El pago entra justo antes de que el panel guarde lo que leyó: el panel tiene que volver a leer, no pisarlo.
+  const orig = stores.pedidos.setJSON.bind(stores.pedidos);
+  let enCurso = false, listo = false;
+  stores.pedidos.setJSON = async (...a) => {
+    if (!listo && !enCurso) { enCurso = true; await applyPayment(stores, pagoMp); listo = true; }
+    return orig(...a);
+  };
+  const aviso = await as("POST", "pedido", { body: { code, action: "avisado", tipo: "confirmado" } });
+  assert.equal(aviso.status, 200);
+  const { rec } = await findOrder(stores, code);
+  assert.equal(rec.pago.paid, true, "el pago no se perdió");
+  assert.equal(rec.status, "confirmado");
+  assert.equal(rec.pago.paymentId, "555");
+  assert.ok(rec.avisos.confirmado, "el aviso del panel tampoco se perdió");
+});
+
+test("dos acciones del panel a la vez sobre el mismo pedido: las dos quedan guardadas", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  const rs = await Promise.all([
+    as("POST", "pedido", { body: { code, action: "nota", nota: "sin nueces" } }),
+    as("POST", "pedido", { body: { code, action: "avisado", tipo: "listo" } }),
+    as("POST", "pedido", { body: { code, action: "estado", estado: "listo" } }),
+  ]);
+  assert.deepEqual(rs.map((x) => x.status), [200, 200, 200]);
+  const { rec } = await findOrder(stores, code);
+  assert.equal(rec.notaInterna, "sin nueces");
+  assert.ok(rec.avisos.listo);
+  assert.equal(rec.status, "listo");
 });
 
 test("cancelar libera el cupo y archiva el pedido", async () => {

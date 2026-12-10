@@ -120,6 +120,24 @@ export async function createOrder(stores, cfg, products, value, { source = "web"
   return { key, rec };
 }
 
+// Cambia un pedido vivo sin pisar lo que otro haya guardado en el medio (un pago que entra, otra acción del panel).
+// Lee el pedido, aplica fn y guarda solo si sigue igual que cuando se leyó; si no, vuelve a leer y a aplicar fn.
+// fn(rec) modifica rec; si devuelve { error, status } se corta sin guardar. Devuelve { key, rec } o { error, status }.
+export async function updateOrder(stores, code, fn) {
+  for (let i = 0; i < 12; i++) {
+    const found = await findOrder(stores, code);
+    if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
+    if (found.archived) return { error: "Ese pedido está cancelado.", status: 400 };
+    const rec = structuredClone(found.rec);
+    const cut = fn(rec);
+    if (cut?.error) return cut;
+    const res = await stores.pedidos.setJSON(found.key, rec, { onlyIfMatch: found.etag });
+    if (res.modified) return { key: found.key, rec };
+    await new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1)));
+  }
+  return { error: "Hay mucha actividad en este momento. Probá de nuevo en unos segundos.", status: 409 };
+}
+
 // Deshace un pedido recién creado (por ejemplo si no se pudo armar el cobro)
 export async function discardOrder(stores, key, rec) {
   await stores.pedidos.delete(key);
