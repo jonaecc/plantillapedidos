@@ -55,16 +55,28 @@ export async function lockState(limites, ip, now = Date.now()) {
   return { ...rec, locked: rec.until > now, retryAfter: Math.max(0, Math.ceil((rec.until - now) / 1000)) };
 }
 
+// Cuenta un intento fallido. Se guarda con escritura condicional: si llegan muchos intentos a la vez, se cuentan todos
+// (antes se leía y se guardaba sin candado, y una ráfaga se contaba como un solo intento).
 export async function registerFail(limites, ip, now = Date.now()) {
-  const rec = (await limites.get(lockKey(ip), { type: "json" })) || { fails: 0, until: 0 };
-  const fails = rec.fails + 1;
-  let until = rec.until;
-  if (fails % MAX_FAILS === 0) {
-    const tanda = fails / MAX_FAILS; // 1, 2, 3...
-    until = now + Math.min(BASE_LOCK_MS * 2 ** (tanda - 1), MAX_LOCK_MS);
+  const key = lockKey(ip);
+  let ultimo = { fails: 0, until: 0 };
+  for (let i = 0; i < 12; i++) {
+    const cur = await limites.getWithMetadata(key, { type: "json" });
+    const rec = cur?.data || { fails: 0, until: 0 };
+    const fails = rec.fails + 1;
+    let until = rec.until;
+    if (fails % MAX_FAILS === 0) {
+      const tanda = fails / MAX_FAILS; // 1, 2, 3...
+      until = now + Math.min(BASE_LOCK_MS * 2 ** (tanda - 1), MAX_LOCK_MS);
+    }
+    ultimo = { fails, until };
+    const next = { fails, until, last: now };
+    const res = cur ? await limites.setJSON(key, next, { onlyIfMatch: cur.etag }) : await limites.setJSON(key, next, { onlyIfNew: true });
+    if (res?.modified !== false) return ultimo;
+    await new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1)));
   }
-  await limites.setJSON(lockKey(ip), { fails, until, last: now });
-  return { fails, until };
+  await limites.setJSON(key, { ...ultimo, last: now }); // con muchísima actividad a la vez: se guarda igual, como antes
+  return ultimo;
 }
 
 export const clearFails = (limites, ip) => limites.delete(lockKey(ip));

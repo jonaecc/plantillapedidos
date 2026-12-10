@@ -10,8 +10,8 @@ import {
 } from "../../core/auth.mjs";
 import { newSecret, otpauthUrl, verifyCode } from "../../core/totp.mjs";
 import {
-  archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
-  saveClientNote, saveConfig, saveProducts, CODE_RE,
+  buildClients, cancelOrder, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
+  saveClientNote, saveConfig, saveProducts, updateOrder, CODE_RE,
 } from "./data.mjs";
 import { computeMetrics, pagosPendientes } from "./metrics.mjs";
 import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs";
@@ -26,7 +26,7 @@ const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es 
 export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, reverse = null, twoFactorOff = false } = {}) {
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
   const dirDeCoord = reverse || ((lat, lng) => direccionDeCoordenadas(stores, lat, lng, { siteUrl }));
-  const { pedidos, limites } = stores;
+  const { limites } = stores;
 
   return async (req, context = {}) => {
     const url = new URL(req.url);
@@ -189,43 +189,46 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       if (!found) return json({ error: "Ese pedido ya no existe." }, 404);
       if (found.archived) return json({ error: "Ese pedido está cancelado." }, 400);
       const { key, rec } = found;
-      const save = async (r) => { await pedidos.setJSON(key, r); return json({ ok: true, pedido: { key, ...r } }); };
+      // Estas cuatro acciones releen el pedido y no pisan lo que haya entrado en el medio (por ejemplo, un pago de Mercado Pago)
+      const mutar = async (fn, despues) => {
+        const r = await updateOrder(stores, rec.code, fn);
+        if (r.error) return json({ error: r.error }, r.status);
+        if (despues) await despues(r.rec);
+        return json({ ok: true, pedido: { key: r.key, ...r.rec } });
+      };
 
       switch (b.action) {
         case "estado": {
           if (!ESTADOS_PANEL.includes(b.estado)) return json({ error: "Estado inválido." }, 400);
-          if ((b.estado === "entregado" || b.estado === "no_retiro") && rec.date > hoy) return json({ error: "Todavía no llegó el día de este pedido." }, 400);
-          rec.status = b.estado;
-          if (b.estado === "entregado" && b.cobrado === true) rec.pago = { ...rec.pago, pagado: rec.total, paidAt: rec.pago.paidAt || now.getTime() };
-          if (b.estado !== "pendiente") await removeHold(stores, rec.code); // ya no hay que liberarlo solo
-          return save(rec);
+          return mutar((r) => {
+            if ((b.estado === "entregado" || b.estado === "no_retiro") && r.date > hoy) return { error: "Todavía no llegó el día de este pedido.", status: 400 };
+            r.status = b.estado;
+            if (b.estado === "entregado" && b.cobrado === true) r.pago = { ...r.pago, pagado: r.total, paidAt: r.pago.paidAt || now.getTime() };
+          }, async (r) => { if (b.estado !== "pendiente") await removeHold(stores, r.code); }); // ya no hay que liberarlo solo
         }
         case "pago": {
           // Quien administra registra lo cobrado: la seña/adelanto, el total o nada
-          const p = rec.pago;
-          if (b.monto === "nada") rec.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
-          else if (b.monto === "adelanto") rec.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
-          else if (b.monto === "total") rec.pago = { ...p, pagado: rec.total, paid: true, paidAt: now.getTime(), review: null };
-          else return json({ error: "Monto inválido." }, 400);
-          if (rec.pago.paid) {
-            await removeHold(stores, rec.code);
-            if (rec.status === "pendiente") rec.status = "confirmado";
-          }
-          return save(rec);
+          if (!["nada", "adelanto", "total"].includes(b.monto)) return json({ error: "Monto inválido." }, 400);
+          return mutar((r) => {
+            const p = r.pago;
+            if (b.monto === "nada") r.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
+            else if (b.monto === "adelanto") r.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
+            else r.pago = { ...p, pagado: r.total, paid: true, paidAt: now.getTime(), review: null };
+            if (r.pago.paid && r.status === "pendiente") r.status = "confirmado";
+          }, async (r) => { if (r.pago.paid) await removeHold(stores, r.code); });
         }
         case "avisado": {
           // Quien administra mandó (o desmarca) un mensaje por WhatsApp: se guarda para no repetirlo
           if (!["confirmado", "listo", "recordatorio", "pago", "encamino"].includes(b.tipo)) return json({ error: "Aviso inválido." }, 400);
-          rec.avisos = { ...rec.avisos, [b.tipo]: b.done === false ? null : now.getTime() };
-          return save(rec);
+          return mutar((r) => { r.avisos = { ...r.avisos, [b.tipo]: b.done === false ? null : now.getTime() }; });
         }
         case "nota": {
-          rec.notaInterna = String(b.nota ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, 500);
-          return save(rec);
+          const nota = String(b.nota ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, 500);
+          return mutar((r) => { r.notaInterna = nota; });
         }
         case "cancelar": {
-          await archiveOrder(stores, key, rec, "panel", now.getTime());
-          return json({ ok: true });
+          const c = await cancelOrder(stores, rec.code, "panel", now.getTime());
+          return c.error ? json({ error: c.error }, c.status) : json({ ok: true });
         }
         case "reprogramar": {
           if (rec.pago.metodo === "mercadopago" && rec.status === "pendiente" && !rec.pago.paid) {
@@ -341,7 +344,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       const key = String(b?.key || "");
       if (!/^\+?\d{6,20}$/.test(key)) return json({ error: "Cliente inválido." }, 400);
       const note = String(b?.notes ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
-      await saveClientNote(stores, key, note);
+      if (!(await saveClientNote(stores, key, note))) return json({ error: "Hay mucha actividad en este momento. Probá de nuevo en unos segundos." }, 409);
       return json({ ok: true });
     }
 

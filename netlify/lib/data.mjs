@@ -120,6 +120,27 @@ export async function createOrder(stores, cfg, products, value, { source = "web"
   return { key, rec };
 }
 
+const OCUPADO = "Hay mucha actividad en este momento. Probá de nuevo en unos segundos.";
+const pausa = (i) => new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1))); // espera antes de reintentar
+
+// Cambia un pedido vivo sin pisar lo que otro haya guardado en el medio (un pago que entra, otra acción del panel).
+// Lee el pedido, aplica fn y guarda solo si sigue igual que cuando se leyó; si no, vuelve a leer y a aplicar fn.
+// fn(rec) modifica rec; si devuelve { error, status } se corta sin guardar. Devuelve { key, rec } o { error, status }.
+export async function updateOrder(stores, code, fn) {
+  for (let i = 0; i < 12; i++) {
+    const found = await findOrder(stores, code);
+    if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
+    if (found.archived || found.rec.status === "cancelado") return { error: "Ese pedido está cancelado.", status: 400 };
+    const rec = structuredClone(found.rec);
+    const cut = fn(rec);
+    if (cut?.error) return cut;
+    const res = await stores.pedidos.setJSON(found.key, rec, { onlyIfMatch: found.etag });
+    if (res.modified) return { key: found.key, rec };
+    await pausa(i);
+  }
+  return { error: OCUPADO, status: 409 };
+}
+
 // Deshace un pedido recién creado (por ejemplo si no se pudo armar el cobro)
 export async function discardOrder(stores, key, rec) {
   await stores.pedidos.delete(key);
@@ -127,13 +148,47 @@ export async function discardOrder(stores, key, rec) {
   await releaseCapacity(stores, rec.date, needOf(rec));
 }
 
-// Cancela: se archiva (para no perder el historial ni las métricas) y se libera el cupo
-export async function archiveOrder(stores, key, rec, reason = "panel", now = Date.now()) {
-  await stores.archivo.setJSON(key, { ...rec, status: "cancelado", cancelReason: reason, canceledAt: now });
+// Cancela: se archiva (para no perder el historial ni las métricas) y se libera el cupo.
+// Primero se MARCA el pedido como cancelado con una escritura condicional: si en el medio entró un pago, lo tocó el panel o ya
+// lo canceló otro, la marca falla y no se cancela nada (devuelve false: hay que volver a mirar el pedido).
+// Solo quien logra la marca archiva y libera el cupo, así un pedido nunca libera su cupo dos veces.
+// found = { key, rec, etag } tal como lo devuelve findOrder.
+export async function archiveOrder(stores, found, reason = "panel", now = Date.now()) {
+  const marcado = { ...found.rec, status: "cancelado", cancelReason: reason, canceledAt: now };
+  const res = await stores.pedidos.setJSON(found.key, marcado, { onlyIfMatch: found.etag });
+  if (!res.modified) return false;
+  await finishArchive(stores, found.key, marcado);
+  return true;
+}
+
+// Segunda parte de cancelar: pasa el pedido marcado al archivo y libera el cupo. Se puede repetir sin riesgo (por ejemplo, para
+// terminar una cancelación que se cortó a la mitad): solo quien logra cambiar el índice libera el cupo.
+// Antes de cambiar el índice se comprueba que el pedido siga marcado como cancelado y que el índice sea el mismo que se miró
+// al principio: si otro ya terminó (y hasta reactivó el pedido por un pago tardío), no se hace nada.
+export async function finishArchive(stores, key, marcado) {
+  const idx = await stores.codigos.getWithMetadata(marcado.code, { type: "json" });
+  if (!idx || idx.data?.archived) return false;
+  const vivo = await stores.pedidos.get(key, { type: "json" });
+  if (vivo?.status !== "cancelado" || vivo.canceledAt !== marcado.canceledAt) return false;
+  await stores.archivo.setJSON(key, marcado);
+  const flip = await stores.codigos.setJSON(marcado.code, { key, archived: true }, { onlyIfMatch: idx.etag });
+  if (!flip.modified) return false;
   await stores.pedidos.delete(key);
-  await setIndex(stores, rec.code, key, true);
-  await stores.limites.delete("hold_" + rec.code);
-  await releaseCapacity(stores, rec.date, needOf(rec));
+  await stores.limites.delete("hold_" + marcado.code);
+  await releaseCapacity(stores, marcado.date, needOf(marcado));
+  return true;
+}
+
+// Cancelar desde el panel: reintenta si el pedido cambió justo en ese momento. Devuelve { ok } o { error, status }.
+export async function cancelOrder(stores, code, reason = "panel", now = Date.now()) {
+  for (let i = 0; i < 12; i++) {
+    const found = await findOrder(stores, code);
+    if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
+    if (found.archived || found.rec.status === "cancelado") return { error: "Ese pedido está cancelado.", status: 400 };
+    if (await archiveOrder(stores, found, reason, now)) return { ok: true };
+    await pausa(i);
+  }
+  return { error: OCUPADO, status: 409 };
 }
 
 // Vuelve a activar un pedido archivado (pago que llegó tarde). Devuelve true si se pudo.
@@ -220,9 +275,47 @@ export async function buildClients(stores, now = new Date()) {
     .sort((a, b) => (b.upcoming?.date || b.last?.date || "").localeCompare(a.upcoming?.date || a.last?.date || ""));
 }
 
+// Devuelve false si no pudo guardar porque había demasiada actividad a la vez.
 export async function saveClientNote(stores, key, note) {
-  const all = (await stores.clientes.get("notas", { type: "json" })) || {};
-  if (note) all[key] = note;
-  else delete all[key];
-  await stores.clientes.setJSON("notas", all);
+  for (let i = 0; i < 12; i++) {
+    const cur = await stores.clientes.getWithMetadata("notas", { type: "json" });
+    const all = cur?.data || {};
+    if (note) all[key] = note;
+    else delete all[key];
+    const res = cur
+      ? await stores.clientes.setJSON("notas", all, { onlyIfMatch: cur.etag })
+      : await stores.clientes.setJSON("notas", all, { onlyIfNew: true });
+    if (res.modified) return true;
+    await pausa(i);
+  }
+  return false;
+}
+
+// ---------- Topes por día (pedidos por red, consultas al mapa) ----------
+// Se toma un lugar con escritura condicional: una ráfaga de pedidos a la vez no puede pasar el tope.
+// Devuelve true si había lugar y se tomó. Con demasiada gente a la vez devuelve false (frenar es más seguro que dejar pasar).
+export async function takeSlot(limites, key, max) {
+  for (let i = 0; i < 12; i++) {
+    const cur = await limites.getWithMetadata(key, { type: "json" });
+    const used = Number(cur?.data) || 0;
+    if (used >= max) return false;
+    const res = cur
+      ? await limites.setJSON(key, used + 1, { onlyIfMatch: cur.etag })
+      : await limites.setJSON(key, used + 1, { onlyIfNew: true });
+    if (res.modified) return true;
+    await pausa(i);
+  }
+  return false;
+}
+
+// Devuelve un lugar tomado (por ejemplo, si el pedido no llegó a crearse): no gasta el tope de la persona.
+export async function giveSlot(limites, key) {
+  for (let i = 0; i < 12; i++) {
+    const cur = await limites.getWithMetadata(key, { type: "json" });
+    const used = Number(cur?.data) || 0;
+    if (!cur || used <= 0) return;
+    const res = await limites.setJSON(key, used - 1, { onlyIfMatch: cur.etag });
+    if (res.modified) return;
+    await pausa(i);
+  }
 }

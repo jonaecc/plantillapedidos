@@ -214,6 +214,28 @@ test("el libro de cupos resiste escrituras cruzadas (reintenta con etag)", async
   assert.deepEqual(l, { pedidos: 30, franjas: { manana01: 30 }, productos: { pmedia01: 60 } });
 });
 
+test("ráfaga de pedidos desde la misma red: el tope diario se respeta aunque lleguen a la vez", async () => {
+  const { post } = await setup();
+  const rs = await Promise.all(Array.from({ length: MAX_PER_IP_PER_DAY * 3 }, () => post(pedido(), "8.8.8.8")));
+  assert.equal(rs.filter((r) => r.status === 201).length, MAX_PER_IP_PER_DAY);
+  assert.equal(rs.filter((r) => r.status === 429).length, MAX_PER_IP_PER_DAY * 2);
+});
+
+test("los pedidos rechazados por cupo no gastan el tope diario de la red", async () => {
+  const { post } = await setup();
+  const rs = await Promise.all(Array.from({ length: 4 }, () => post(pedido({ items: [torta(1)] }), "6.6.6.6")));
+  assert.deepEqual(rs.map((r) => r.status).sort(), [201, 201, 201, 409]); // 3 tortas de cupo
+  for (let i = 0; i < MAX_PER_IP_PER_DAY - 3; i++) assert.equal((await post(pedido(), "6.6.6.6")).status, 201);
+  assert.equal((await post(pedido(), "6.6.6.6")).status, 429);
+});
+
+test("consultas al mapa a la vez: el tope diario se respeta", async () => {
+  const { h } = await setup({}, { geo });
+  const rs = await Promise.all(Array.from({ length: MAX_GEO_PER_IP_PER_DAY + 20 }, () =>
+    h(new Request("http://x/api/pedidos?envio=" + encodeURIComponent("Mitre 456")), { ip: "5.5.5.5" })));
+  assert.equal(rs.filter((r) => r.status === 429).length, 20);
+});
+
 test("los códigos de pedido no se repiten", async () => {
   const stores = fakeStores();
   await seed(stores);

@@ -174,6 +174,7 @@ Para el panel local definí `ADMIN_TOKEN` (en un archivo `.env` que **no** se su
 - **Protección CSRF:** los cambios exigen un encabezado propio además de la cookie `SameSite`.
 - El servidor recalcula todo: precios, recargos, envío, seña, días, franjas y cupos. Lo que manda el navegador (por ejemplo un precio) no se usa.
 - Cupos con escritura atómica: dos compras simultáneas nunca superan el cupo.
+- Cambios simultáneos sobre un mismo pedido (dos avisos de pago, un pago y una acción del panel, un vencimiento y un pago, dos cancelaciones) se guardan con escritura condicional: si alguien cambió el pedido en el medio, se vuelve a leer y a decidir. Un pago nunca se pierde ni se cancela por falta de pago si entró a tiempo, y un pedido nunca libera su cupo dos veces. Lo mismo vale para el bloqueo por intentos fallidos del panel, los topes diarios por red y las notas de clientes.
 - El link de seguimiento lleva un código secreto propio; sin él no se ve el pedido. La tienda pública no recibe nombres, teléfonos, alias/CBU ni números de cupo.
 - Pagos verificados siempre contra Mercado Pago; un aviso o un link falsos no confirman nada.
 - Fotos: solo imágenes reales y con tamaño máximo; se sirven como imagen, nunca como página.
