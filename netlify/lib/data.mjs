@@ -47,8 +47,9 @@ export async function findOrder(stores, code) {
   const idx = await stores.codigos.get(code, { type: "json" });
   if (!idx) return null;
   const store = idx.archived ? stores.archivo : stores.pedidos;
-  const rec = await store.get(idx.key, { type: "json" });
-  return rec ? { key: idx.key, rec, archived: !!idx.archived } : null;
+  const cur = await store.getWithMetadata(idx.key, { type: "json" });
+  // etag = "versión" del pedido que se leyó: sirve para guardar solo si nadie lo cambió mientras tanto (onlyIfMatch)
+  return cur?.data ? { key: idx.key, rec: cur.data, archived: !!idx.archived, etag: cur.etag } : null;
 }
 
 // ---------- Cupos por día ----------

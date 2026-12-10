@@ -76,7 +76,20 @@ export const dismissOrphan = (stores, paymentId) => stores.limites.delete(`orpha
 
 // Aplica un pago YA CONSULTADO a la API. Devuelve { outcome }:
 // confirmed | already | review | refunded | pending | failed | revived | orphan | ignored
+// Leer el pedido, decidir y guardarlo no es una sola operación: dos avisos que llegan a la vez podrían leer "sin pagar" los dos
+// y el segundo pisaría al primero. Por eso cada guardado es condicional (solo si el pedido sigue igual que cuando se leyó);
+// si otro aviso ganó, se vuelve a leer y se decide de nuevo (ahí el segundo pago pasa a "already" o a "pago_doble").
 export async function applyPayment(stores, pay, now = Date.now()) {
+  for (let i = 0; i < 12; i++) {
+    const r = await applyPaymentOnce(stores, pay, now);
+    if (!r.conflict) return r;
+    await new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1)));
+  }
+  // Nunca se descarta un pago en silencio: el aviso responde error y Mercado Pago lo vuelve a mandar
+  throw new Error("applyPayment_conflict");
+}
+
+async function applyPaymentOnce(stores, pay, now) {
   const ref = parseRef(pay?.external_reference);
   if (!ref) return { outcome: "ignored" };
   const pid = String(pay.id);
@@ -89,11 +102,13 @@ export async function applyPayment(stores, pay, now = Date.now()) {
   if (valid && !found.archived) {
     const { key, rec } = found;
     const p = rec.pago;
+    // Guarda solo si el pedido sigue en la versión que leímos; si no, hay que volver a empezar
+    const save = async () => (await stores.pedidos.setJSON(key, rec, { onlyIfMatch: found.etag })).modified;
     if (p.paid && p.paymentId === pid && approved) return { outcome: "already", pedido: rec };
 
     if (p.paymentId === pid && (pay.status === "refunded" || pay.status === "charged_back")) {
       rec.pago = { ...p, paid: false, pagado: 0, review: { reason: "devuelto", paymentId: pid } };
-      await stores.pedidos.setJSON(key, rec);
+      if (!(await save())) return { conflict: true };
       return { outcome: "refunded", pedido: rec };
     }
     if (approved) {
@@ -105,12 +120,12 @@ export async function applyPayment(stores, pay, now = Date.now()) {
       if (!amountOk(rec)) {
         // pagó otro monto: no se confirma solo, queda marcado para que lo resuelva quien administra
         rec.pago = { ...p, review: { reason: "monto", paymentId: pid, paid: Number(pay.transaction_amount), expected: p.adelanto } };
-        await stores.pedidos.setJSON(key, rec);
+        if (!(await save())) return { conflict: true };
         return { outcome: "review", pedido: rec };
       }
       rec.pago = { ...p, paid: true, pagado: Math.max(p.pagado || 0, p.adelanto), paidAt: now, paymentId: pid, review: null };
       if (rec.status === "pendiente") rec.status = "confirmado";
-      await stores.pedidos.setJSON(key, rec);
+      if (!(await save())) return { conflict: true };
       await removeHold(stores, rec.code);
       return { outcome: "confirmed", pedido: rec };
     }
@@ -125,6 +140,9 @@ export async function applyPayment(stores, pay, now = Date.now()) {
     const revived = { ...base, status: "confirmado", pago: { ...base.pago, paid: true, pagado: base.pago.adelanto, paidAt: now, paymentId: pid, review: null } };
     const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
     if (await reviveOrder(stores, cfg, products, found.key, revived)) return { outcome: "revived", pedido: revived };
+    // Si no se pudo, puede ser que otro aviso lo reviviera justo antes: se vuelve a mirar el pedido en vez de dar el pago por devuelto
+    const ahora = await findOrder(stores, ref.code);
+    if (ahora && !ahora.archived) return { conflict: true };
     await saveOrphan(stores, pay, found.rec, "sin_cupo", now);
     return { outcome: "orphan" };
   }

@@ -123,6 +123,30 @@ test("segundo pago aprobado para el mismo pedido: queda en la lista para devolve
   assert.equal((await listOrphans(stores))[0].reason, "pago_doble");
 });
 
+test("dos pagos distintos que llegan a la vez para el mismo pedido: uno confirma y el otro queda para devolver", async () => {
+  const { post, stores } = await setup();
+  const { body } = await post();
+  const rs = await Promise.all([applyPayment(stores, pago(body.ref, { id: 100 })), applyPayment(stores, pago(body.ref, { id: 200 }))]);
+  assert.deepEqual(rs.map((r) => r.outcome).sort(), ["confirmed", "orphan"]);
+  const ganador = rs.find((r) => r.outcome === "confirmed").pedido.pago.paymentId;
+  const { rec } = await findOrder(stores, parseRef(body.ref).code);
+  assert.equal(rec.pago.paymentId, ganador, "el segundo pago no pisa al primero");
+  const o = await listOrphans(stores);
+  assert.equal(o.length, 1);
+  assert.equal(o[0].reason, "pago_doble");
+  assert.notEqual(o[0].paymentId, ganador);
+});
+
+test("el mismo pago avisado dos veces a la vez: se confirma una sola vez y no queda nada para devolver", async () => {
+  const { post, stores } = await setup();
+  const { body } = await post();
+  const p = pago(body.ref);
+  const rs = await Promise.all(Array.from({ length: 5 }, () => applyPayment(stores, p)));
+  assert.equal(rs.filter((r) => r.outcome === "confirmed").length, 1);
+  assert.equal(rs.filter((r) => r.outcome === "already").length, 4);
+  assert.equal((await listOrphans(stores)).length, 0);
+});
+
 test("sin pago a tiempo: se cancela solo, libera el cupo y si paga tarde vuelve (si hay cupo)", async () => {
   const { post, stores } = await setup();
   const { body } = await post();
