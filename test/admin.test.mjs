@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { createHandler } from "../netlify/lib/handler.mjs";
 import { createFotoHandler, imageType } from "../core/fotos.mjs";
-import { cancelOrder, findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { cancelOrder } from "../netlify/lib/pedido.mjs";
 import { MAX_FAILS, saveTwoFa } from "../core/auth.mjs";
 import { codeFor, newSecret, stepAt } from "../core/totp.mjs";
-import { applyPayment } from "../netlify/lib/mp.mjs";
+import { applyPayment } from "../netlify/lib/pedido.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 

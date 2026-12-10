@@ -24,8 +24,9 @@ netlify/
   functions/mp-webhook.mjs  aviso de pagos de Mercado Pago: /api/mp/webhook
   functions/mp-oauth.mjs    vuelta de Mercado Pago al conectar una cuenta: /api/mp/oauth/callback
   functions/recordatorio-diario.mjs  correo diario con los pedidos de mañana
-  lib/                  handler (tienda), admin-handler, data (pedidos y cupos), mp (cobro y verificación),
-                        metrics, reminders, stores
+  lib/                  handler (tienda), admin-handler, data (lectura de pedidos, cupos, clientes),
+                        pedido (ciclo de vida del pedido: crear, cobrar, cambiar de estado, mover, cancelar, vencer, revivir),
+                        mp (referencia, preferencia de cobro, pagos huérfanos), metrics, reminders, stores
 core/                 código común a todas las plantillas (ver core/LEEME.md): http, mail, totp (segundo paso), auth (sesión y bloqueo), mp-client, mp-oauth, mp-webhook, fotos y personalizar
 app.mjs               nombre interno de la plantilla (lo lee core/; no se cambia)
 test/                   pruebas automáticas (npm test)

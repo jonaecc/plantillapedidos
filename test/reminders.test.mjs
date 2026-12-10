@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildReminderEmail, runDailyReminder } from "../netlify/lib/reminders.mjs";
-import { createOrder, loadConfig, loadProducts } from "../netlify/lib/data.mjs";
+import { loadConfig, loadProducts } from "../netlify/lib/data.mjs";
+import { createOrder } from "../netlify/lib/pedido.mjs";
 import { validateOrder } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed } from "./helpers.mjs";
 

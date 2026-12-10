@@ -7,7 +7,7 @@ Este repositorio es una tienda de pedidos con fecha de retiro para un negocio ch
 - Productos, precios, fotos, franjas, cupos, zonas de envío y cobros se manejan **desde el panel** (Productos y Ajustes) y mandan sobre `negocio.mjs`. Si el dueño quiere cambiar un precio o un horario, primero decile que lo puede hacer desde el panel.
 - `public/`: la web (tienda en `index.html` + `js/tienda.js`; panel en `admin/`). Los textos del panel están en `public/admin/js/views/` y los mensajes de WhatsApp en `public/admin/js/messages.js`.
 - `public/shared/rules.mjs`: reglas compartidas (fechas, cupos, validación del pedido, seña). Un cambio acá afecta a la tienda y al servidor a la vez.
-- `netlify/`: funciones del servidor (pedidos, panel, fotos, Mercado Pago, aviso diario). Tocalas solo si el pedido realmente lo necesita.
+- `netlify/`: funciones del servidor (pedidos, panel, fotos, Mercado Pago, aviso diario). Tocalas solo si el pedido realmente lo necesita. El ciclo de vida del pedido (crear, cobrar, estados, mover de fecha, cancelar, vencer, revivir) vive entero en `netlify/lib/pedido.mjs`: cualquier cambio de estado o de cobro se hace ahí, no en el handler.
 - `core/`: código común a todas las plantillas (respuestas HTTP, mails, ingreso al panel, segundo paso 2FA, conexión y aviso de pagos de Mercado Pago). No lo cambies dentro de un negocio: leé `core/LEEME.md`.
 - `core/personalizar.mjs`: corre en cada deploy y genera `css/tokens.css` desde el color. No edites `tokens.css` a mano.
 - `test/`: pruebas automáticas.

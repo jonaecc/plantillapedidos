@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHandler, MAX_GEO_PER_IP_PER_DAY, MAX_PER_IP_PER_DAY } from "../netlify/lib/handler.mjs";
-import { createOrder, findOrder, loadConfig, loadProducts, readLedger, reserveCapacity } from "../netlify/lib/data.mjs";
+import { findOrder, loadConfig, loadProducts, readLedger, reserveCapacity } from "../netlify/lib/data.mjs";
+import { createOrder } from "../netlify/lib/pedido.mjs";
 import { normalizeConfig, orderDays, validateOrder } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
