@@ -4,9 +4,10 @@ import {
   MSG_DIRECCION, direccionCompleta, distanciaKm, enviaPorBarrio, envioPorKm, isDateKey, metodosActivos, modosActivos, orderDays, remaining, saldoDe, text, todayAR, validateOrder,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "../../core/http.mjs";
-import { createOrder, discardOrder, findOrder, giveSlot, loadConfig, loadProducts, readLedger, takeSlot, tokenOk } from "./data.mjs";
+import { findOrder, giveSlot, loadConfig, loadProducts, readLedger, takeSlot, tokenOk } from "./data.mjs";
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
-import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
+import { GRACE_MINUTES, buildPreference, makeRef, parseRef } from "./mp.mjs";
+import { applyPayment, createOrder, discardOrder, releaseExpired, startPayment } from "./pedido.mjs";
 
 const POR_BARRIO = "El envío se calcula por barrio: elegí el tuyo en la lista.";
 
@@ -84,7 +85,7 @@ export function publicOrder(found, cfg, now = Date.now()) {
 }
 
 export function createHandler(stores, { mp = null, siteUrl = "", geo = null, reverse = null } = {}) {
-  const { pedidos, limites } = stores;
+  const { limites } = stores;
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
 
   const dirDeCoord = reverse || ((lat, lng) => direccionDeCoordenadas(stores, lat, lng, { siteUrl }));
@@ -226,12 +227,10 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
       if (rec.pago.metodo === "mercadopago" && rec.pago.adelanto > 0) {
         try {
           const origin = (siteUrl || url.origin).replace(/\/$/, "");
-          rec.pago.holdUntil = now.getTime() + cfg.pago.holdMinutes * 60000;
+          const holdUntil = now.getTime() + cfg.pago.holdMinutes * 60000;
+          rec.pago.holdUntil = holdUntil; // buildPreference lo necesita para armar el vencimiento
           const pref = await mp.createPreference(buildPreference({ cfg, rec, origin, now: now.getTime() }));
-          rec.pago.prefId = pref.id;
-          rec.pago.payUrl = pref.url;
-          await pedidos.setJSON(key, rec);
-          await addHold(stores, rec.code, rec.pago.holdUntil);
+          await startPayment(stores, key, rec, { holdUntil, prefId: pref.id, payUrl: pref.url });
           pay = { url: pref.url, amount: rec.pago.adelanto, minutes: cfg.pago.holdMinutes };
         } catch {
           await discardOrder(stores, key, rec); // si no se pudo armar el cobro, el cupo se libera enseguida

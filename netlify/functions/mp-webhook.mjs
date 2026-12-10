@@ -1,7 +1,7 @@
 import { getStore } from "@netlify/blobs";
 import { createWebhookHandler } from "../../core/mp-webhook.mjs";
 import { mpFromEnv } from "../../core/mp-oauth.mjs";
-import { applyPayment } from "../lib/mp.mjs";
+import { applyPayment } from "../lib/pedido.mjs";
 import { makeStores } from "../lib/stores.mjs";
 
 export const config = {

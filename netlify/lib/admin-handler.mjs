@@ -1,6 +1,6 @@
 // API del panel: /api/admin/*  (solo con sesión iniciada, salvo login).
 import {
-  STATUSES, addDays, dayClosed, distanciaKm, envioPorKm, franjasQueAplican, isDateKey, normalizeConfig, normalizeProduct, text, todayAR, validateOrder, ID_RE,
+  addDays, dayClosed, distanciaKm, envioPorKm, franjasQueAplican, isDateKey, normalizeConfig, normalizeProduct, text, todayAR, validateOrder, ID_RE,
 } from "../../public/shared/rules.mjs";
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { json, readJson } from "../../core/http.mjs";
@@ -10,18 +10,18 @@ import {
 } from "../../core/auth.mjs";
 import { newSecret, otpauthUrl, verifyCode } from "../../core/totp.mjs";
 import {
-  buildClients, cancelOrder, configVersion, createOrder, findOrder, loadConfig, loadProducts, readLedger, readRange,
-  rescheduleOrder, saveClientNote, saveConfig, updateOrder, updateProducts, CODE_RE,
+  buildClients, configVersion, findOrder, loadConfig, loadProducts, readLedger, readRange,
+  saveClientNote, saveConfig, updateProducts, CODE_RE,
 } from "./data.mjs";
 import { computeMetrics, pagosPendientes } from "./metrics.mjs";
-import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs";
+import { dismissOrphan, listOrphans } from "./mp.mjs";
+import { cancelOrder, changeStatus, createOrder, recordPayment, releaseExpired, rescheduleOrder, updateOrder } from "./pedido.mjs";
 import { CALLBACK_PATH, deleteConnection, startConnect } from "../../core/mp-oauth.mjs";
 import { MAIL_ERRORS } from "../../core/mail.mjs";
 import { buildReminderEmail, pedidosDe } from "./reminders.mjs";
 import { deleteFoto, saveFoto } from "../../core/fotos.mjs";
 
 export const CSRF_HEADER = "pedidos";
-const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es una acción aparte (libera el cupo)
 
 export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, reverse = null, twoFactorOff = false } = {}) {
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
@@ -199,34 +199,16 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       if (!found) return json({ error: "Ese pedido ya no existe." }, 404);
       if (found.archived) return json({ error: "Ese pedido está cancelado." }, 400);
       const { key, rec } = found;
-      // Estas cuatro acciones releen el pedido y no pisan lo que haya entrado en el medio (por ejemplo, un pago de Mercado Pago)
-      const mutar = async (fn, despues) => {
-        const r = await updateOrder(stores, rec.code, fn);
-        if (r.error) return json({ error: r.error }, r.status);
-        if (despues) await despues(r.rec);
-        return json({ ok: true, pedido: { key: r.key, ...r.rec } });
-      };
+      // Estas acciones releen el pedido y no pisan lo que haya entrado en el medio (por ejemplo, un pago de Mercado Pago)
+      const responder = (r) => r.error ? json({ error: r.error }, r.status) : json({ ok: true, pedido: { key: r.key, ...r.rec } });
+      const mutar = async (fn) => responder(await updateOrder(stores, rec.code, fn));
 
       switch (b.action) {
-        case "estado": {
-          if (!ESTADOS_PANEL.includes(b.estado)) return json({ error: "Estado inválido." }, 400);
-          return mutar((r) => {
-            if ((b.estado === "entregado" || b.estado === "no_retiro") && r.date > hoy) return { error: "Todavía no llegó el día de este pedido.", status: 400 };
-            r.status = b.estado;
-            if (b.estado === "entregado" && b.cobrado === true) r.pago = { ...r.pago, pagado: r.total, paidAt: r.pago.paidAt || now.getTime() };
-          }, async (r) => { if (b.estado !== "pendiente") await removeHold(stores, r.code); }); // ya no hay que liberarlo solo
-        }
-        case "pago": {
+        case "estado":
+          return responder(await changeStatus(stores, rec.code, { estado: b.estado, cobrado: b.cobrado }, { now: now.getTime(), hoy }));
+        case "pago":
           // Quien administra registra lo cobrado: la seña/adelanto, el total o nada
-          if (!["nada", "adelanto", "total"].includes(b.monto)) return json({ error: "Monto inválido." }, 400);
-          return mutar((r) => {
-            const p = r.pago;
-            if (b.monto === "nada") r.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
-            else if (b.monto === "adelanto") r.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
-            else r.pago = { ...p, pagado: r.total, paid: true, paidAt: now.getTime(), review: null };
-            if (r.pago.paid && r.status === "pendiente") r.status = "confirmado";
-          }, async (r) => { if (r.pago.paid) await removeHold(stores, r.code); });
-        }
+          return responder(await recordPayment(stores, rec.code, b.monto, now.getTime()));
         case "avisado": {
           // Quien administra mandó (o desmarca) un mensaje por WhatsApp: se guarda para no repetirlo
           if (!["confirmado", "listo", "recordatorio", "pago", "encamino"].includes(b.tipo)) return json({ error: "Aviso inválido." }, 400);
