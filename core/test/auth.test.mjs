@@ -9,7 +9,22 @@ import { checkPassword, clearFails, hasSession, lockState, makeCookie, MAX_FAILS
 const TOKEN = "clave-del-panel-de-prueba-123";
 const reqCon = (cookie) => new Request("http://x/api/admin/config", { headers: cookie ? { cookie } : {} });
 const valor = (setCookie) => setCookie.split(";")[0];
-const memoria = () => { const m = new Map(); return { get: async (k) => m.get(k) ?? null, setJSON: async (k, v) => void m.set(k, v), delete: async (k) => void m.delete(k) }; };
+// Almacén en memoria con la misma interfaz que Netlify Blobs, incluidas las escrituras condicionales (etag)
+const memoria = () => {
+  const m = new Map(); // clave → { v, e }
+  let n = 0;
+  return {
+    get: async (k) => (m.has(k) ? structuredClone(m.get(k).v) : null),
+    getWithMetadata: async (k) => (m.has(k) ? { data: structuredClone(m.get(k).v), etag: m.get(k).e } : null),
+    setJSON: async (k, v, o = {}) => {
+      if (o.onlyIfNew && m.has(k)) return { modified: false };
+      if (o.onlyIfMatch && m.get(k)?.e !== o.onlyIfMatch) return { modified: false };
+      m.set(k, { v: structuredClone(v), e: `"e${++n}"` });
+      return { modified: true };
+    },
+    delete: async (k) => void m.delete(k),
+  };
+};
 
 test("el panel queda cerrado sin clave o con una clave corta", () => {
   assert.equal(panelEnabled(""), false);
@@ -48,6 +63,14 @@ test("activar o desactivar el segundo paso (epoch) invalida las sesiones anterio
   assert.equal(hasSession(reqCon(sin), TOKEN, "", now, "77"), false);
   assert.equal(hasSession(reqCon(con), TOKEN, "", now, "77"), true);
   assert.equal(hasSession(reqCon(con), TOKEN, "", now, ""), false);
+});
+
+test("intentos fallidos que llegan a la vez se cuentan todos (no se puede esquivar el bloqueo con una ráfaga)", async () => {
+  const limites = memoria(), now = 1_000_000;
+  await Promise.all(Array.from({ length: 50 }, () => registerFail(limites, "2.2.2.2", now)));
+  const s = await lockState(limites, "2.2.2.2", now);
+  assert.equal(s.fails, 50);
+  assert.equal(s.locked, true);
 });
 
 test("bloqueo por intentos: bloquea cada MAX_FAILS fallos, cada tanda dura el doble y entrar bien lo limpia", async () => {

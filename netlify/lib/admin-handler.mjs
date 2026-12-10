@@ -10,7 +10,7 @@ import {
 } from "../../core/auth.mjs";
 import { newSecret, otpauthUrl, verifyCode } from "../../core/totp.mjs";
 import {
-  archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
+  buildClients, cancelOrder, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
   saveClientNote, saveConfig, saveProducts, updateOrder, CODE_RE,
 } from "./data.mjs";
 import { computeMetrics, pagosPendientes } from "./metrics.mjs";
@@ -227,8 +227,8 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
           return mutar((r) => { r.notaInterna = nota; });
         }
         case "cancelar": {
-          await archiveOrder(stores, key, rec, "panel", now.getTime());
-          return json({ ok: true });
+          const c = await cancelOrder(stores, rec.code, "panel", now.getTime());
+          return c.error ? json({ error: c.error }, c.status) : json({ ok: true });
         }
         case "reprogramar": {
           if (rec.pago.metodo === "mercadopago" && rec.status === "pendiente" && !rec.pago.paid) {
@@ -344,7 +344,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       const key = String(b?.key || "");
       if (!/^\+?\d{6,20}$/.test(key)) return json({ error: "Cliente inválido." }, 400);
       const note = String(b?.notes ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
-      await saveClientNote(stores, key, note);
+      if (!(await saveClientNote(stores, key, note))) return json({ error: "Hay mucha actividad en este momento. Probá de nuevo en unos segundos." }, 409);
       return json({ ok: true });
     }
 

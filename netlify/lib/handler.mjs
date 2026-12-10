@@ -4,7 +4,7 @@ import {
   MSG_DIRECCION, direccionCompleta, distanciaKm, enviaPorBarrio, envioPorKm, isDateKey, metodosActivos, modosActivos, orderDays, remaining, saldoDe, text, todayAR, validateOrder,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "../../core/http.mjs";
-import { createOrder, discardOrder, findOrder, loadConfig, loadProducts, readLedger, tokenOk } from "./data.mjs";
+import { createOrder, discardOrder, findOrder, giveSlot, loadConfig, loadProducts, readLedger, takeSlot, tokenOk } from "./data.mjs";
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { GRACE_MINUTES, addHold, applyPayment, buildPreference, makeRef, parseRef, releaseExpired } from "./mp.mjs";
 
@@ -112,10 +112,7 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
   const topeMapa = async (ip, now) => {
     if (!ip) return false;
     const key = "geo_" + todayAR(now) + "_" + createHash("sha256").update(String(ip)).digest("hex").slice(0, 32);
-    const usados = Number(await limites.get(key, { type: "json" })) || 0;
-    if (usados >= MAX_GEO_PER_IP_PER_DAY) return true;
-    await limites.setJSON(key, usados + 1);
-    return false;
+    return !(await takeSlot(limites, key, MAX_GEO_PER_IP_PER_DAY));
   };
 
   return async (req, context = {}) => {
@@ -209,18 +206,20 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
       const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km, porGps });
       if (error) return json({ error }, 400);
 
-      // Tope diario por dispositivo/red (no se guarda la IP, solo un hash)
+      // Tope diario por dispositivo/red (no se guarda la IP, solo un hash). Se toma el lugar ya, para que una ráfaga a la vez no
+      // lo pase; si el pedido no llega a crearse, se devuelve.
       let limKey = null;
-      let usados = 0;
       if (context.ip) {
         limKey = "pedido_" + todayAR(now) + "_" + createHash("sha256").update(String(context.ip)).digest("hex").slice(0, 32);
-        usados = Number(await limites.get(limKey, { type: "json" })) || 0;
-        if (usados >= MAX_PER_IP_PER_DAY) return json({ error: "Ya hiciste varios pedidos hoy desde este dispositivo. Escribinos por WhatsApp." }, 429);
+        if (!(await takeSlot(limites, limKey, MAX_PER_IP_PER_DAY))) return json({ error: "Ya hiciste varios pedidos hoy desde este dispositivo. Escribinos por WhatsApp." }, 429);
       }
 
       await releaseExpired(stores);
       const created = await createOrder(stores, cfg, products, value, { source: "web", now: now.getTime() });
-      if (created.error) return json({ error: created.error }, created.cupo ? 409 : 500);
+      if (created.error) {
+        if (limKey) await giveSlot(limites, limKey);
+        return json({ error: created.error }, created.cupo ? 409 : 500);
+      }
       const { key, rec } = created;
 
       let pay = null;
@@ -236,10 +235,10 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
           pay = { url: pref.url, amount: rec.pago.adelanto, minutes: cfg.pago.holdMinutes };
         } catch {
           await discardOrder(stores, key, rec); // si no se pudo armar el cobro, el cupo se libera enseguida
+          if (limKey) await giveSlot(limites, limKey);
           return json({ error: "No pudimos iniciar el pago. Probá de nuevo en un momento o elegí otra forma de pago." }, 502);
         }
       }
-      if (limKey) await limites.setJSON(limKey, usados + 1);
       return json({ ok: true, ref: makeRef(rec), pay, pedido: publicOrder({ rec, archived: false }, cfg) }, 201);
     }
 

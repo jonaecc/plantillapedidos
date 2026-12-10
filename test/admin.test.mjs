@@ -172,6 +172,28 @@ test("cancelar libera el cupo y archiva el pedido", async () => {
   assert.equal((await as("GET", `pedidos?desde=${FUT}&hasta=${FUT}&cancelados=1`)).body.pedidos[0].status, "cancelado");
 });
 
+test("cancelar dos veces a la vez libera el cupo una sola vez", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  await order(); // otro pedido que sigue vivo
+  const rs = await Promise.all([
+    as("POST", "pedido", { body: { code, action: "cancelar" } }),
+    as("POST", "pedido", { body: { code, action: "cancelar" } }),
+  ]);
+  assert.deepEqual(rs.map((r) => r.status).sort(), [200, 400]);
+  assert.equal((await readLedger(stores, FUT)).pedidos, 1);
+});
+
+test("notas de dos clientes guardadas a la vez: quedan las dos", async () => {
+  const { as, stores } = await setup();
+  const rs = await Promise.all([
+    as("POST", "cliente-nota", { body: { key: "2944111111", notes: "prefiere sin nueces" } }),
+    as("POST", "cliente-nota", { body: { key: "2944222222", notes: "paga con transferencia" } }),
+  ]);
+  assert.deepEqual(rs.map((r) => r.status), [200, 200]);
+  assert.deepEqual(await stores.clientes.get("notas", { type: "json" }), { 2944111111: "prefiere sin nueces", 2944222222: "paga con transferencia" });
+});
+
 test("reprogramar: mueve el cupo al nuevo día, respeta límites y permite forzar", async () => {
   const { as, order, stores } = await setup();
   const code = await order();

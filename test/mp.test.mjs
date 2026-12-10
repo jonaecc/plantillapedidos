@@ -164,6 +164,56 @@ test("sin pago a tiempo: se cancela solo, libera el cupo y si paga tarde vuelve 
   assert.equal((await readLedger(stores, FUT)).productos.ptorta01, 1);
 });
 
+test("dos vencimientos a la vez liberan el cupo una sola vez", async () => {
+  const { post, stores } = await setup();
+  await post(); // pedido con Mercado Pago que no se paga
+  await post({ metodo: "efectivo" }); // otro pedido que sigue vivo
+  assert.equal((await readLedger(stores, FUT)).pedidos, 2);
+  const t = Date.now() + 60 * MIN;
+  const rs = await Promise.all([releaseExpired(stores, t), releaseExpired(stores, t)]);
+  assert.equal(rs[0] + rs[1], 1, "solo uno de los dos cancela");
+  assert.equal((await readLedger(stores, FUT)).pedidos, 1, "el cupo del otro pedido sigue ocupado");
+});
+
+test("un pago que entra justo antes de cancelar por falta de pago: el pedido no se cancela", async () => {
+  const { post, stores } = await setup();
+  const { body } = await post();
+  const code = parseRef(body.ref).code;
+  const orig = stores.pedidos.setJSON.bind(stores.pedidos);
+  let entrando = false, hecho = false;
+  stores.pedidos.setJSON = async (...a) => {
+    if (!hecho && !entrando) { entrando = true; await applyPayment(stores, pago(body.ref)); hecho = true; }
+    return orig(...a);
+  };
+  assert.equal(await releaseExpired(stores, Date.now() + 60 * MIN), 0);
+  const f = await findOrder(stores, code);
+  assert.equal(f.archived, false);
+  assert.equal(f.rec.status, "confirmado");
+  assert.equal(f.rec.pago.paid, true);
+  assert.equal((await readLedger(stores, FUT)).pedidos, 1);
+  assert.equal((await listOrphans(stores)).length, 0);
+});
+
+test("un pago que entra mientras se cancela por falta de pago: el pedido se recupera y no queda nada para devolver", async () => {
+  const { post, stores } = await setup();
+  const { body } = await post();
+  const code = parseRef(body.ref).code;
+  const orig = stores.archivo.setJSON.bind(stores.archivo);
+  let primero = true, resultado;
+  stores.archivo.setJSON = async (...a) => {
+    if (primero) { primero = false; resultado = await applyPayment(stores, pago(body.ref)); }
+    return orig(...a);
+  };
+  await releaseExpired(stores, Date.now() + 60 * MIN);
+  assert.equal(resultado.outcome, "revived");
+  const f = await findOrder(stores, code);
+  assert.equal(f.archived, false);
+  assert.equal(f.rec.status, "confirmado");
+  assert.equal(f.rec.pago.paid, true);
+  assert.equal((await readLedger(stores, FUT)).pedidos, 1);
+  assert.equal((await listOrphans(stores)).length, 0);
+});
+
 test("pago tardío sin cupo: no se sobrevende, queda para devolver", async () => {
   const { post, stores } = await setup();
   const { body } = await post({ items: [{ pid: "ptorta01", qty: 2, opts: [{ g: "Sabor", c: "Chocolate" }] }] });
