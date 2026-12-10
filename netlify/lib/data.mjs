@@ -11,7 +11,23 @@ export async function loadConfig(stores) {
   const raw = await stores.config.get("settings", { type: "json" });
   return normalizeConfig(raw ?? DEFAULT_CONFIG).config;
 }
-export const saveConfig = (stores, cfg) => stores.config.setJSON("settings", cfg);
+// "Versión" de los ajustes guardados (el etag): la pantalla de Ajustes la manda al guardar, y si otra persona (u otra pestaña)
+// guardó en el medio, el servidor avisa en vez de pisar sus cambios. "0" = todavía no hay ajustes guardados.
+export async function configVersion(stores) {
+  const cur = await stores.config.getWithMetadata("settings", { type: "json" });
+  return cur?.etag ?? "0";
+}
+// Con version: guarda solo si los ajustes siguen en esa versión (devuelve { ok: false } si cambiaron). Sin version: guarda siempre.
+export async function saveConfig(stores, cfg, { version } = {}) {
+  if (version == null) {
+    await stores.config.setJSON("settings", cfg);
+    return { ok: true, version: await configVersion(stores) };
+  }
+  const res = version === "0"
+    ? await stores.config.setJSON("settings", cfg, { onlyIfNew: true })
+    : await stores.config.setJSON("settings", cfg, { onlyIfMatch: version });
+  return res.modified ? { ok: true, version: res.etag ?? (await configVersion(stores)) } : { ok: false };
+}
 
 export async function loadProducts(stores) {
   const raw = await stores.config.get("productos", { type: "json" });
@@ -23,6 +39,27 @@ export async function saveProducts(stores, list, now = new Date()) {
   const clean = normalizeProducts(list).map((p) => ({ ...p, agotado: p.agotado.filter((d) => d >= hoy) }));
   await stores.config.setJSON("productos", clean);
   return clean;
+}
+
+// Cambia la lista de productos sin pisar lo que otro haya guardado en el medio (por ejemplo, dos "agotado" desde dos celulares).
+// Lee la lista, aplica fn y guarda solo si sigue igual; si no, vuelve a leer y a aplicar fn.
+// fn(list) modifica la lista; si devuelve { error, status } se corta sin guardar. Devuelve { list } o { error, status }.
+export async function updateProducts(stores, fn, now = new Date()) {
+  const hoy = todayAR(now);
+  for (let i = 0; i < 12; i++) {
+    const cur = await stores.config.getWithMetadata("productos", { type: "json" });
+    const list = normalizeProducts(cur?.data ?? DEFAULT_PRODUCTS);
+    const cut = fn(list);
+    if (cut?.error) return cut;
+    // Las marcas de "agotado" de días que ya pasaron no sirven más
+    const clean = normalizeProducts(list).map((p) => ({ ...p, agotado: p.agotado.filter((d) => d >= hoy) }));
+    const res = cur
+      ? await stores.config.setJSON("productos", clean, { onlyIfMatch: cur.etag })
+      : await stores.config.setJSON("productos", clean, { onlyIfNew: true });
+    if (res.modified) return { list: clean };
+    await pausa(i);
+  }
+  return { error: OCUPADO, status: 409 };
 }
 
 // ---------- Códigos de pedido ----------
@@ -130,7 +167,8 @@ export async function updateOrder(stores, code, fn) {
   for (let i = 0; i < 12; i++) {
     const found = await findOrder(stores, code);
     if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
-    if (found.archived || found.rec.status === "cancelado") return { error: "Ese pedido está cancelado.", status: 400 };
+    if (await settleOrder(stores, found)) { await pausa(i); continue; }
+    if (found.archived) return { error: "Ese pedido está cancelado.", status: 400 };
     const rec = structuredClone(found.rec);
     const cut = fn(rec);
     if (cut?.error) return cut;
@@ -172,7 +210,15 @@ export async function finishArchive(stores, key, marcado) {
   if (vivo?.status !== "cancelado" || vivo.canceledAt !== marcado.canceledAt) return false;
   await stores.archivo.setJSON(key, marcado);
   const flip = await stores.codigos.setJSON(marcado.code, { key, archived: true }, { onlyIfMatch: idx.etag });
-  if (!flip.modified) return false;
+  if (!flip.modified) {
+    // Si otro ya terminó y el pedido hasta volvió a la vida (pago tardío), la copia que escribimos en el archivo sobra
+    const ahora = await stores.codigos.get(marcado.code, { type: "json" });
+    if (!ahora?.archived) {
+      const copia = await stores.archivo.get(key, { type: "json" });
+      if (copia?.canceledAt === marcado.canceledAt) await stores.archivo.delete(key);
+    }
+    return false;
+  }
   await stores.pedidos.delete(key);
   await stores.limites.delete("hold_" + marcado.code);
   await releaseCapacity(stores, marcado.date, needOf(marcado));
@@ -184,7 +230,8 @@ export async function cancelOrder(stores, code, reason = "panel", now = Date.now
   for (let i = 0; i < 12; i++) {
     const found = await findOrder(stores, code);
     if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
-    if (found.archived || found.rec.status === "cancelado") return { error: "Ese pedido está cancelado.", status: 400 };
+    if (await settleOrder(stores, found)) { await pausa(i); continue; }
+    if (found.archived) return { error: "Ese pedido está cancelado.", status: 400 };
     if (await archiveOrder(stores, found, reason, now)) return { ok: true };
     await pausa(i);
   }
@@ -205,18 +252,75 @@ export async function reviveOrder(stores, cfg, products, key, rec) {
   return true;
 }
 
-// Cambia la fecha o la franja (la clave cambia porque empieza con la fecha)
-export async function moveOrder(stores, cfg, products, key, rec, { date, franja }, { force = false } = {}) {
+// Si el pedido quedó a medio cancelar o a medio mover (por ejemplo, porque se cortó el servidor), lo termina.
+// Devuelve true si había algo que terminar: hay que volver a leer el pedido.
+export async function settleOrder(stores, found) {
+  if (!found || found.archived) return false;
+  if (found.rec.status === "cancelado") { await finishArchive(stores, found.key, found.rec); return true; }
+  if (found.rec.moving) { await finishMove(stores, found.key, found.rec); return true; }
+  return false;
+}
+
+// Cambia la fecha o la franja (la clave cambia porque empieza con la fecha). found = { key, rec, etag } de findOrder.
+// Si la fecha cambia, el pedido se MARCA primero como "moviéndose" con una escritura condicional (si en el medio entró un pago,
+// una devolución, una nota o una cancelación, la marca falla y no se mueve nada: devuelve { conflict: true }) y después se
+// copia a la fecha nueva, se cambia el índice y se borra el viejo. Si se corta a la mitad, lo termina el próximo que toque el pedido.
+export async function moveOrder(stores, cfg, products, found, { date, franja }, { force = false } = {}) {
+  const { key, rec, etag } = found;
   const need = { franja: franja.id, units: rec.units };
   const cap = await reserveCapacity(stores, cfg, products, date, need, { force });
   if (cap.error) return { error: cap.error, cupo: true };
-  const moved = { ...rec, date, franja, movedFrom: { date: rec.date, franja: rec.franja }, avisos: { ...rec.avisos, recordatorio: null } };
+  const moved = { ...rec, date, franja, movedFrom: { date: rec.date, franja: rec.franja }, movedAt: Date.now(), avisos: { ...rec.avisos, recordatorio: null } };
   const newKey = orderKey(date, rec.code);
-  await stores.pedidos.setJSON(newKey, moved);
-  if (newKey !== key) await stores.pedidos.delete(key);
-  await setIndex(stores, rec.code, newKey, false);
-  await releaseCapacity(stores, rec.date, needOf(rec));
+  const marca = newKey === key ? moved : { ...rec, moving: { to: newKey, rec: moved } };
+  const res = await stores.pedidos.setJSON(key, marca, { onlyIfMatch: etag });
+  if (!res.modified) {
+    await releaseCapacity(stores, date, need); // se devuelve el lugar que se había reservado en la fecha nueva
+    return { conflict: true };
+  }
+  if (newKey === key) await releaseCapacity(stores, rec.date, needOf(rec)); // misma fecha, otra franja: un solo registro
+  else await finishMove(stores, key, marca);
   return { key: newKey, rec: moved };
+}
+
+// Segunda parte de mover: copia el pedido a la fecha nueva, cambia el índice y borra el viejo. Se puede repetir sin riesgo:
+// solo quien logra cambiar el índice libera el cupo de la fecha vieja, y no hace nada si el pedido ya cambió de situación.
+export async function finishMove(stores, key, marca) {
+  const { to, rec: moved } = marca.moving;
+  const idx = await stores.codigos.getWithMetadata(marca.code, { type: "json" });
+  if (!idx || idx.data?.archived || idx.data?.key !== key) return false;
+  const vivo = await stores.pedidos.get(key, { type: "json" });
+  if (vivo?.moving?.to !== to || vivo.moving.rec.movedAt !== moved.movedAt) return false;
+  const nuevo = await stores.pedidos.setJSON(to, moved, { onlyIfNew: true });
+  const flip = await stores.codigos.setJSON(marca.code, { key: to, archived: false }, { onlyIfMatch: idx.etag });
+  if (!flip.modified) {
+    // Si la copia la escribimos nosotros y el pedido ya no está ahí (otro lo canceló o lo movió), esa copia sobra
+    if (nuevo.modified) {
+      const ahora = await stores.codigos.get(marca.code, { type: "json" });
+      if (ahora?.key !== to || ahora.archived) await stores.pedidos.delete(to);
+    }
+    return false;
+  }
+  await stores.pedidos.delete(key);
+  await releaseCapacity(stores, marca.date, needOf(marca));
+  return true;
+}
+
+// Reprogramar desde el panel: reintenta si el pedido cambió justo en ese momento.
+// check(rec) puede devolver { error, status } para cortar (se evalúa con el pedido tal como está en cada intento).
+export async function rescheduleOrder(stores, cfg, products, code, { date, franja }, { force = false, check } = {}) {
+  for (let i = 0; i < 12; i++) {
+    const found = await findOrder(stores, code);
+    if (!found) return { error: "Ese pedido ya no existe.", status: 404 };
+    if (await settleOrder(stores, found)) { await pausa(i); continue; }
+    if (found.archived) return { error: "Ese pedido está cancelado.", status: 400 };
+    const cut = check?.(found.rec);
+    if (cut?.error) return cut;
+    const r = await moveOrder(stores, cfg, products, found, { date, franja }, { force });
+    if (!r.conflict) return r;
+    await pausa(i);
+  }
+  return { error: OCUPADO, status: 409 };
 }
 
 // Lee de a tandas para no abrir cientos de conexiones juntas.

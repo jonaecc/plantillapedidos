@@ -3,14 +3,16 @@ import assert from "node:assert/strict";
 import { createAdminHandler } from "../netlify/lib/admin-handler.mjs";
 import { createHandler } from "../netlify/lib/handler.mjs";
 import { createFotoHandler, imageType } from "../core/fotos.mjs";
-import { findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { cancelOrder, findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { MAX_FAILS, saveTwoFa } from "../core/auth.mjs";
+import { codeFor, newSecret, stepAt } from "../core/totp.mjs";
 import { applyPayment } from "../netlify/lib/mp.mjs";
 import { addDays, normalizeConfig, orderDays, todayAR } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
 const PASS = "clave-super-larga-1234";
 const DIAS = orderDays(normalizeConfig(CONFIG).config);
-const FUT = DIAS.at(-1), FUT2 = DIAS.at(-2);
+const FUT = DIAS.at(-1), FUT2 = DIAS.at(-2), FUT3 = DIAS.at(-3);
 const HOY = todayAR();
 
 async function setup({ token = PASS, cfg = {}, mailer = null, geo = null, reverse = null } = {}) {
@@ -18,11 +20,11 @@ async function setup({ token = PASS, cfg = {}, mailer = null, geo = null, revers
   await seed(stores, cfg);
   const admin = createAdminHandler(stores, { adminToken: token, mailer, geo, reverse });
   const pub = createHandler(stores);
-  const call = async (method, route, { body, cookie, ip = "1.1.1.1", csrf = true, raw, type } = {}) => {
+  const call = async (method, route, { body, cookie, ip = "1.1.1.1", csrf = true, raw, type, headers: extra = {} } = {}) => {
     const r = await admin(new Request("http://x/api/admin/" + route, {
       method,
       body: raw ?? (body ? JSON.stringify(body) : undefined),
-      headers: { ...(cookie ? { cookie } : {}), ...(csrf ? { "x-requested-with": "pedidos" } : {}), ...(type ? { "content-type": type } : {}) },
+      headers: { ...(cookie ? { cookie } : {}), ...(csrf ? { "x-requested-with": "pedidos" } : {}), ...(type ? { "content-type": type } : {}), ...extra },
     }), { ip });
     return { status: r.status, headers: r.headers, body: await r.json() };
   };
@@ -192,6 +194,176 @@ test("notas de dos clientes guardadas a la vez: quedan las dos", async () => {
   ]);
   assert.deepEqual(rs.map((r) => r.status), [200, 200]);
   assert.deepEqual(await stores.clientes.get("notas", { type: "json" }), { 2944111111: "prefiere sin nueces", 2944222222: "paga con transferencia" });
+});
+
+// Hace que, justo antes de la primera escritura de un pedido durante la prueba, ocurra otra cosa (como si llegara en ese instante).
+// Si el pedido se mueve, "key" limita el momento a las escrituras de esa clave (por ejemplo, la copia en la fecha nueva).
+function justoAntesDeGuardar(stores, hacer, { key = null, falla = false } = {}) {
+  const orig = stores.pedidos.setJSON.bind(stores.pedidos);
+  let entrando = false, hecho = false;
+  stores.pedidos.setJSON = async (k, ...a) => {
+    if (!hecho && !entrando && (!key || k.startsWith(key))) {
+      entrando = true;
+      if (falla) { hecho = true; throw new Error("corte"); } // como si el servidor se cortara en este punto
+      await hacer();
+      hecho = true;
+    }
+    return orig(k, ...a);
+  };
+}
+const copiasVivas = async (stores, code) => (await stores.pedidos.list()).blobs.filter((b) => b.key.endsWith(code));
+const cupoTotal = async (stores) => (await Promise.all([FUT, FUT2, FUT3].map((d) => readLedger(stores, d)))).reduce((n, l) => n + l.pedidos, 0);
+const reprogramar = (as, code, date, extra = {}) => as("POST", "pedido", { body: { code, action: "reprogramar", date, franja: "tarde001", ...extra } });
+
+test("reprogramar a dos fechas a la vez (doble clic): queda una sola copia y un solo cupo ocupado", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  const rs = await Promise.all([reprogramar(as, code, FUT2), reprogramar(as, code, FUT3)]);
+  assert.deepEqual(rs.map((r) => r.status), [200, 200]);
+  const vivas = await copiasVivas(stores, code);
+  assert.equal(vivas.length, 1);
+  assert.equal((await stores.codigos.get(code, { type: "json" })).key, vivas[0].key);
+  assert.equal(await cupoTotal(stores), 1);
+});
+
+test("reprogramar mientras otra pestaña cancela: el pedido cancelado no revive", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  justoAntesDeGuardar(stores, () => cancelOrder(stores, code, "panel"));
+  const r = await reprogramar(as, code, FUT2);
+  assert.equal(r.status, 400);
+  assert.equal((await findOrder(stores, code)).archived, true);
+  assert.equal((await copiasVivas(stores, code)).length, 0);
+  assert.equal(await cupoTotal(stores), 0);
+});
+
+test("reprogramar un pedido pagado justo cuando llega la devolución: no se pierde la devolución", async () => {
+  const { as, stores } = await setup({ cfg: { pago: { ...CONFIG.pago, mp: { enabled: true } } } });
+  const pub = createHandler(stores, { mp: { configured: true, createPreference: async () => ({ id: "p1", url: "https://www.mercadopago.com.ar/x" }) }, siteUrl: "https://tienda.ar" });
+  const r0 = await pub(new Request("http://x/api/pedidos", { method: "POST", body: JSON.stringify({
+    modo: "retiro", date: FUT, franja: "manana01", name: "Ana Pérez", phone: "2944123456", metodo: "mercadopago",
+    items: [{ pid: "ptorta01", qty: 1, opts: [{ g: "Sabor", c: "Chocolate" }] }],
+  }) }), { ip: "3.3.3.3" });
+  const { ref } = await r0.json();
+  const code = ref.split(".")[0];
+  const pagoMp = { id: 555, status: "approved", currency_id: "ARS", transaction_amount: 20000, external_reference: ref };
+  await applyPayment(stores, pagoMp);
+  justoAntesDeGuardar(stores, () => applyPayment(stores, { ...pagoMp, status: "refunded" }));
+  assert.equal((await reprogramar(as, code, FUT2)).status, 200);
+  const { rec } = await findOrder(stores, code);
+  assert.equal(rec.date, FUT2);
+  assert.equal(rec.pago.paid, false);
+  assert.equal(rec.pago.review?.reason, "devuelto");
+  assert.equal((await copiasVivas(stores, code)).length, 1);
+});
+
+test("una nota que llega mientras se reprograma no se pierde", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  justoAntesDeGuardar(stores, async () => {
+    assert.equal((await as("POST", "pedido", { body: { code, action: "nota", nota: "sin nueces" } })).status, 200);
+  }, { key: FUT2 });
+  assert.equal((await reprogramar(as, code, FUT2)).status, 200);
+  const { rec } = await findOrder(stores, code);
+  assert.equal(rec.date, FUT2);
+  assert.equal(rec.notaInterna, "sin nueces");
+  assert.equal((await copiasVivas(stores, code)).length, 1);
+  assert.equal(await cupoTotal(stores), 1);
+});
+
+test("una reprogramación que se cortó a la mitad la termina el próximo cambio sobre el pedido", async () => {
+  const { as, order, stores } = await setup();
+  const code = await order();
+  justoAntesDeGuardar(stores, null, { key: FUT2, falla: true });
+  await reprogramar(as, code, FUT2).catch(() => {}); // se corta al escribir la copia en la fecha nueva
+  assert.equal((await as("POST", "pedido", { body: { code, action: "nota", nota: "retira el hermano" } })).status, 200);
+  const { rec } = await findOrder(stores, code);
+  assert.equal(rec.date, FUT2);
+  assert.equal(rec.notaInterna, "retira el hermano");
+  assert.equal((await copiasVivas(stores, code)).length, 1);
+  assert.equal(await cupoTotal(stores), 1);
+});
+
+test("una cancelación que se cortó a la mitad se termina sola y libera el cupo una sola vez", async () => {
+  const { order, stores } = await setup();
+  const code = await order();
+  await order(); // otro pedido que sigue vivo
+  const orig = stores.archivo.setJSON.bind(stores.archivo);
+  stores.archivo.setJSON = async () => { throw new Error("corte"); };
+  await cancelOrder(stores, code, "panel").catch(() => {});
+  stores.archivo.setJSON = orig;
+  assert.equal((await cancelOrder(stores, code, "panel")).status, 400); // ya estaba cancelado: se terminó de archivar
+  assert.equal((await findOrder(stores, code)).archived, true);
+  assert.equal((await readLedger(stores, FUT)).pedidos, 1);
+});
+
+test("dos cambios de productos a la vez: se guardan los dos", async () => {
+  const { as } = await setup();
+  const rs = await Promise.all([
+    as("POST", "producto-agotado", { body: { id: "ptorta01", date: FUT, agotado: true } }),
+    as("POST", "producto-agotado", { body: { id: "pmedia01", date: FUT, agotado: true } }),
+  ]);
+  assert.deepEqual(rs.map((r) => r.status), [200, 200]);
+  let prods = (await as("GET", "productos")).body.productos;
+  assert.deepEqual(prods.filter((p) => p.agotado.includes(FUT)).map((p) => p.id).sort(), ["pmedia01", "ptorta01"]);
+  const T = prods.find((p) => p.id === "ptorta01"), M = prods.find((p) => p.id === "pmedia01");
+  const rs2 = await Promise.all([
+    as("POST", "producto", { body: { ...T, price: T.price + 1000 } }),
+    as("POST", "producto", { body: { ...M, price: M.price + 500 } }),
+  ]);
+  assert.deepEqual(rs2.map((r) => r.status), [200, 200]);
+  prods = (await as("GET", "productos")).body.productos;
+  assert.equal(prods.find((p) => p.id === "ptorta01").price, T.price + 1000);
+  assert.equal(prods.find((p) => p.id === "pmedia01").price, M.price + 500);
+});
+
+test("Ajustes: guardar con una versión vieja avisa en vez de pisar lo que otro guardó", async () => {
+  const { as } = await setup();
+  const A = (await as("GET", "config")).body, B = (await as("GET", "config")).body;
+  assert.ok(A.version);
+  const rA = await as("PUT", "config", { body: { ...A.config, aviso: "Cerrado por vacaciones" }, headers: { "x-version": A.version } });
+  assert.equal(rA.status, 200);
+  assert.ok(rA.body.version && rA.body.version !== A.version);
+  const rB = await as("PUT", "config", { body: { ...B.config, salon: "Otro nombre" }, headers: { "x-version": B.version } });
+  assert.equal(rB.status, 409);
+  assert.match(rB.body.error, /cambi/);
+  const final = (await as("GET", "config")).body;
+  assert.equal(final.config.aviso, "Cerrado por vacaciones");
+  assert.equal(final.config.salon, CONFIG.salon);
+  // con la versión nueva se puede guardar; sin versión (pantalla vieja abierta) todo sigue funcionando
+  assert.equal((await as("PUT", "config", { body: { ...final.config, salon: "Nombre nuevo" }, headers: { "x-version": final.version } })).status, 200);
+  assert.equal((await as("PUT", "config", { body: final.config })).status, 200);
+});
+
+test("ráfaga de claves incorrectas a la vez: solo se evalúan los intentos permitidos", async () => {
+  const { login } = await setup();
+  const rs = await Promise.all(Array.from({ length: 30 }, () => login("mala-mala-mala-mala", "7.7.7.7")));
+  assert.equal(rs.filter((r) => r.status === 401).length, MAX_FAILS);
+  assert.equal(rs.filter((r) => r.status === 429).length, 30 - MAX_FAILS);
+  assert.equal((await login(PASS, "7.7.7.7")).status, 429, "el bloqueo queda activo");
+});
+
+test("segundo paso: el mismo código usado en dos ingresos a la vez entra una sola vez", async () => {
+  const { call, stores } = await setup();
+  const secret = newSecret();
+  await saveTwoFa(stores, { secret, lastStep: -1, since: 1 });
+  const code = codeFor(secret, stepAt());
+  const rs = await Promise.all([
+    call("POST", "login", { body: { password: PASS, code }, ip: "4.4.4.4" }),
+    call("POST", "login", { body: { password: PASS, code }, ip: "4.4.4.5" }),
+  ]);
+  assert.deepEqual(rs.map((r) => r.status).sort(), [200, 401]);
+  assert.equal((await call("POST", "login", { body: { password: PASS, code }, ip: "4.4.4.6" })).status, 401);
+});
+
+test("segundo paso: la clave bien y el código todavía sin escribir no gasta intentos", async () => {
+  const { call, stores } = await setup();
+  await saveTwoFa(stores, { secret: newSecret(), lastStep: -1, since: 1 });
+  for (let i = 0; i < MAX_FAILS * 2; i++) {
+    const r = await call("POST", "login", { body: { password: PASS }, ip: "4.4.4.9" });
+    assert.equal(r.status, 401);
+    assert.equal(r.body.need2fa, true);
+  }
 });
 
 test("reprogramar: mueve el cupo al nuevo día, respeta límites y permite forzar", async () => {

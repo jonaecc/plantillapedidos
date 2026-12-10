@@ -15,7 +15,7 @@ const urlAuthMp = (u) => { try { return /^auth\.mercadopago\.com(\.ar)?$/.test(n
 const SEMANA = [1, 2, 3, 4, 5, 6, 0];
 
 export async function render(root, ctx) {
-  const { config: cfg, mp, mail, hoy } = await api.getConfig();
+  const { config: cfg, mp, mail, hoy, version } = await api.getConfig();
   const volvio = new URLSearchParams(location.search).get("mp");
   if (volvio && MP_AVISOS[volvio]) {
     toast(...MP_AVISOS[volvio]);
@@ -324,7 +324,7 @@ export async function render(root, ctx) {
   const guardar = h("button", { class: "btn btn--primary", type: "button", text: "Guardar cambios", onclick: async () => {
     guardar.disabled = true;
     try {
-      await api.putConfig(structuredClone(d));
+      await api.putConfig(structuredClone(d), version);
       toast("Cambios guardados");
       ctx.refresh();
     } catch (e) { toast(e.message, true); }

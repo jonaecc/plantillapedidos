@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHandler } from "../netlify/lib/handler.mjs";
 import { createWebhookHandler } from "../core/mp-webhook.mjs";
 import { applyPayment, buildPreference, GRACE_MINUTES, listOrphans, parseRef, releaseExpired } from "../netlify/lib/mp.mjs";
-import { findOrder, readLedger } from "../netlify/lib/data.mjs";
+import { findOrder, readRange, readLedger } from "../netlify/lib/data.mjs";
 import { normalizeConfig, orderDays } from "../public/shared/rules.mjs";
 import { CONFIG, fakeStores, seed, senaEn } from "./helpers.mjs";
 
@@ -212,6 +212,8 @@ test("un pago que entra mientras se cancela por falta de pago: el pedido se recu
   assert.equal(f.rec.pago.paid, true);
   assert.equal((await readLedger(stores, FUT)).pedidos, 1);
   assert.equal((await listOrphans(stores)).length, 0);
+  const filas = (await readRange(stores, FUT, FUT)).filter((r) => r.code === code);
+  assert.equal(filas.length, 1, "en el listado (activos y cancelados) el pedido aparece una sola vez");
 });
 
 test("pago tardío sin cupo: no se sobrevende, queda para devolver", async () => {

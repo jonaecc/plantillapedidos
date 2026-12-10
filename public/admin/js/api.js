@@ -1,12 +1,12 @@
 // Todas las llamadas al servidor del panel. Si la sesión venció, vuelve al login.
-async function call(method, path, body, { raw = false, type } = {}) {
+async function call(method, path, body, { raw = false, type, version } = {}) {
   let r;
   try {
     r = await fetch("/api/admin/" + path, {
       method,
       credentials: "same-origin",
       cache: "no-store",
-      headers: { "content-type": raw ? type : "application/json", "x-requested-with": "pedidos" },
+      headers: { "content-type": raw ? type : "application/json", "x-requested-with": "pedidos", ...(version ? { "x-version": version } : {}) },
       body: raw ? body : body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -42,7 +42,7 @@ export const api = {
   nota: (key, notes) => call("POST", "cliente-nota", { key, notes }),
   metricas: (dias) => call("GET", "metricas?dias=" + dias),
   getConfig: () => call("GET", "config"),
-  putConfig: (config) => call("PUT", "config", config),
+  putConfig: (config, version) => call("PUT", "config", config, { version }),
   recordatorioPrueba: () => call("POST", "recordatorio-prueba"),
   mpConectar: () => call("POST", "mp-conectar"),
   mpDesconectar: () => call("POST", "mp-desconectar"),

@@ -1,7 +1,7 @@
 // Cobro con Mercado Pago (Checkout Pro): el total del pedido o una seña, según Ajustes.
 // Regla de oro: un pago NUNCA se da por bueno por lo que diga un aviso o la URL de retorno. Siempre se consulta
 // a la API de Mercado Pago con nuestra clave privada y se compara estado, moneda, monto y referencia.
-import { archiveOrder, finishArchive, findOrder, loadConfig, loadProducts, reviveOrder, CODE_RE, TOKEN_RE, tokenOk } from "./data.mjs";
+import { archiveOrder, findOrder, loadConfig, loadProducts, reviveOrder, settleOrder, CODE_RE, TOKEN_RE, tokenOk } from "./data.mjs";
 import { makeMp } from "../../core/mp-client.mjs";
 
 export const GRACE_MINUTES = 10; // margen extra antes de liberar un pedido sin pagar (por si el aviso de pago demora)
@@ -56,8 +56,8 @@ export async function releaseExpired(stores, now = Date.now()) {
     const found = await findOrder(stores, h.code);
     if (found && !found.archived) {
       const { rec } = found;
-      if (rec.status === "cancelado") {
-        await finishArchive(stores, found.key, rec); // una cancelación que se cortó a la mitad: se termina
+      if (await settleOrder(stores, found)) {
+        // una cancelación o un cambio de fecha que se cortó a la mitad: se termina (y en la próxima vuelta se vuelve a mirar)
       } else if (rec.pago.metodo === "mercadopago" && !rec.pago.paid && !rec.pago.review && rec.status === "pendiente") {
         // Si justo entró un pago (o alguien tocó el pedido), no se cancela: queda la espera y se revisa en la próxima vuelta
         if (!(await archiveOrder(stores, found, "sin_pago", now))) continue;
@@ -100,11 +100,8 @@ async function applyPaymentOnce(stores, pay, now) {
   const amountOk = (rec) => pay.currency_id === "ARS" && Math.abs(Number(pay.transaction_amount) - rec.pago.adelanto) < 0.01;
 
   const found = await findOrder(stores, ref.code);
-  // Pedido marcado como cancelado que todavía no terminó de archivarse: se termina y se vuelve a mirar (el pago cuenta como pago tardío)
-  if (found && !found.archived && found.rec.status === "cancelado") {
-    await finishArchive(stores, found.key, found.rec);
-    return { conflict: true };
-  }
+  // Pedido a medio cancelar o a medio mover: se termina y se vuelve a mirar (si se canceló, el pago cuenta como pago tardío)
+  if (await settleOrder(stores, found)) return { conflict: true };
   const valid = found && tokenOk(found.rec.token, ref.token) && found.rec.pago?.metodo === "mercadopago";
 
   if (valid && !found.archived) {

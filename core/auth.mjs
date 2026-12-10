@@ -55,6 +55,10 @@ export async function lockState(limites, ip, now = Date.now()) {
   return { ...rec, locked: rec.until > now, retryAfter: Math.max(0, Math.ceil((rec.until - now) / 1000)) };
 }
 
+const pausa = (i) => new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1)));
+// Con cada MAX_FAILS fallos seguidos se bloquea, y cada tanda bloquea el doble que la anterior
+const bloqueoHasta = (fails, now) => (fails % MAX_FAILS === 0 ? now + Math.min(BASE_LOCK_MS * 2 ** (fails / MAX_FAILS - 1), MAX_LOCK_MS) : null);
+
 // Cuenta un intento fallido. Se guarda con escritura condicional: si llegan muchos intentos a la vez, se cuentan todos
 // (antes se leía y se guardaba sin candado, y una ráfaga se contaba como un solo intento).
 export async function registerFail(limites, ip, now = Date.now()) {
@@ -64,19 +68,50 @@ export async function registerFail(limites, ip, now = Date.now()) {
     const cur = await limites.getWithMetadata(key, { type: "json" });
     const rec = cur?.data || { fails: 0, until: 0 };
     const fails = rec.fails + 1;
-    let until = rec.until;
-    if (fails % MAX_FAILS === 0) {
-      const tanda = fails / MAX_FAILS; // 1, 2, 3...
-      until = now + Math.min(BASE_LOCK_MS * 2 ** (tanda - 1), MAX_LOCK_MS);
-    }
+    const until = bloqueoHasta(fails, now) ?? rec.until;
     ultimo = { fails, until };
     const next = { fails, until, last: now };
     const res = cur ? await limites.setJSON(key, next, { onlyIfMatch: cur.etag }) : await limites.setJSON(key, next, { onlyIfNew: true });
     if (res?.modified !== false) return ultimo;
-    await new Promise((ok) => setTimeout(ok, 15 + Math.random() * 40 * (i + 1)));
+    await pausa(i);
   }
   await limites.setJSON(key, { ...ultimo, last: now }); // con muchísima actividad a la vez: se guarda igual, como antes
   return ultimo;
+}
+
+// Reserva un intento ANTES de evaluar la clave o el código, en un solo paso atómico: así una ráfaga de pedidos a la vez no puede
+// evaluar más intentos de los permitidos (antes, todos se evaluaban y recién después se contaban). Si ya está bloqueado, no suma.
+// Devuelve { locked, retryAfter } o { locked: false, fails, until, prevUntil } (guardar para poder devolver el intento).
+export async function reserveAttempt(limites, ip, now = Date.now()) {
+  const key = lockKey(ip);
+  for (let i = 0; i < 12; i++) {
+    const cur = await limites.getWithMetadata(key, { type: "json" });
+    const rec = cur?.data || { fails: 0, until: 0 };
+    if (rec.until > now) return { locked: true, retryAfter: Math.max(0, Math.ceil((rec.until - now) / 1000)) };
+    const fails = rec.fails + 1;
+    const until = bloqueoHasta(fails, now) ?? rec.until;
+    const next = { fails, until, last: now };
+    const res = cur ? await limites.setJSON(key, next, { onlyIfMatch: cur.etag }) : await limites.setJSON(key, next, { onlyIfNew: true });
+    if (res?.modified !== false) return { locked: false, fails, until, prevUntil: rec.until };
+    await pausa(i);
+  }
+  return { locked: true, retryAfter: 1 }; // demasiada gente a la vez: se frena (más seguro que dejar pasar)
+}
+
+// Devuelve un intento reservado que no era un error de quien ingresa (por ejemplo, la clave estaba bien y falta el código).
+// Si ese intento había activado el bloqueo y nadie sumó después, el bloqueo también se deshace.
+export async function refundAttempt(limites, ip, reserva) {
+  const key = lockKey(ip);
+  for (let i = 0; i < 12; i++) {
+    const cur = await limites.getWithMetadata(key, { type: "json" });
+    if (!cur) return;
+    const rec = cur.data;
+    const solo = rec.fails === reserva.fails && rec.until === reserva.until;
+    const next = { ...rec, fails: Math.max(0, rec.fails - 1), until: solo ? reserva.prevUntil : rec.until };
+    const res = await limites.setJSON(key, next, { onlyIfMatch: cur.etag });
+    if (res?.modified !== false) return;
+    await pausa(i);
+  }
 }
 
 export const clearFails = (limites, ip) => limites.delete(lockKey(ip));
@@ -90,6 +125,17 @@ export const loadTwoFa = async (stores) => {
   return r && typeof r.secret === "string" && r.secret ? r : null;
 };
 export const saveTwoFa = (stores, rec) => stores.config.setJSON("twofa", rec);
+// Marca un código como usado de forma atómica: si dos ingresos llegan a la vez con el mismo código, solo uno lo consigue.
+export async function claimStep(stores, step) {
+  for (let i = 0; i < 12; i++) {
+    const cur = await stores.config.getWithMetadata("twofa", { type: "json" });
+    if (!cur?.data?.secret || (cur.data.lastStep ?? -1) >= step) return false;
+    const res = await stores.config.setJSON("twofa", { ...cur.data, lastStep: step }, { onlyIfMatch: cur.etag });
+    if (res?.modified !== false) return true;
+    await pausa(i);
+  }
+  return false;
+}
 export const deleteTwoFa = (stores) => stores.config.delete("twofa");
 export const savePending = (stores, secret, now = Date.now()) => stores.limites.setJSON(PENDING_KEY, { secret, exp: now + 10 * 60 * 1000 });
 export const loadPending = async (stores, now = Date.now()) => {
