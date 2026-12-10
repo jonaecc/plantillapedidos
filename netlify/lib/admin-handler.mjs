@@ -5,13 +5,13 @@ import {
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { json, readJson } from "../../core/http.mjs";
 import {
-  GLOBAL_2FA, checkPassword, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
-  MAX_FAILS, panelEnabled, registerFail, savePending, saveTwoFa,
+  GLOBAL_2FA, checkPassword, claimStep, clearCookie, clearFails, deletePending, deleteTwoFa, hasSession, loadPending, loadTwoFa, lockState, makeCookie,
+  MAX_FAILS, panelEnabled, refundAttempt, reserveAttempt, savePending, saveTwoFa,
 } from "../../core/auth.mjs";
 import { newSecret, otpauthUrl, verifyCode } from "../../core/totp.mjs";
 import {
-  archiveOrder, buildClients, createOrder, findOrder, loadConfig, loadProducts, moveOrder, readLedger, readRange,
-  saveClientNote, saveConfig, saveProducts, CODE_RE,
+  buildClients, cancelOrder, configVersion, createOrder, findOrder, loadConfig, loadProducts, readLedger, readRange,
+  rescheduleOrder, saveClientNote, saveConfig, updateOrder, updateProducts, CODE_RE,
 } from "./data.mjs";
 import { computeMetrics, pagosPendientes } from "./metrics.mjs";
 import { dismissOrphan, listOrphans, releaseExpired, removeHold } from "./mp.mjs";
@@ -26,7 +26,7 @@ const ESTADOS_PANEL = STATUSES.filter((s) => s !== "cancelado"); // cancelar es 
 export function createAdminHandler(stores, { adminToken = "", sessionSecret = "", mp = null, oauth = null, mailer = null, siteUrl = "", geo = null, reverse = null, twoFactorOff = false } = {}) {
   const ubicar = geo || ((q, bias) => buscarDireccionGuardada(stores, q, { bias, siteUrl }));
   const dirDeCoord = reverse || ((lat, lng) => direccionDeCoordenadas(stores, lat, lng, { siteUrl }));
-  const { pedidos, limites } = stores;
+  const { limites } = stores;
 
   return async (req, context = {}) => {
     const url = new URL(req.url);
@@ -47,25 +47,34 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       }
       const { body, error: bad } = await readJson(req, 500);
       if (bad) return bad;
+      // El intento se reserva ANTES de mirar la clave y en un solo paso: si llegan cientos de pedidos juntos, solo se evalúan los permitidos
+      const intento = await reserveAttempt(limites, context.ip);
+      if (intento.locked) {
+        return json({ error: "Demasiados intentos. Probá de nuevo más tarde.", retryAfter: intento.retryAfter }, 429, { "retry-after": String(intento.retryAfter) });
+      }
+      const aviso = () => {
+        const left = MAX_FAILS - (intento.fails % MAX_FAILS);
+        return left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {};
+      };
       if (!checkPassword(adminToken, typeof body?.password === "string" ? body.password : "")) {
-        const { fails } = await registerFail(limites, context.ip);
-        const left = MAX_FAILS - (fails % MAX_FAILS);
-        return json({ error: "Clave incorrecta.", ...(left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {}) }, 401);
+        return json({ error: "Clave incorrecta.", ...aviso() }, 401);
       }
       if (twofa) {
-        // Clave bien, falta el código de la app. Todavía no se borran los intentos fallidos.
+        // Clave bien, falta el código de la app: ese paso no es un error, no cuenta como intento fallido
         const code = typeof body?.code === "string" ? body.code : "";
-        if (!code.trim()) return json({ need2fa: true, error: "Ingresá el código de tu app autenticadora." }, 401);
-        const global = await lockState(limites, GLOBAL_2FA);
-        if (global.locked) return json({ error: "Demasiados códigos incorrectos. Probá de nuevo más tarde.", retryAfter: global.retryAfter }, 429, { "retry-after": String(global.retryAfter) });
-        const step = verifyCode(twofa.secret, code, { now: now.getTime(), lastStep: twofa.lastStep ?? -1 });
-        if (step === null) {
-          await registerFail(limites, GLOBAL_2FA);
-          const { fails } = await registerFail(limites, context.ip);
-          const left = MAX_FAILS - (fails % MAX_FAILS);
-          return json({ need2fa: true, error: "Código incorrecto.", ...(left <= 2 ? { warn: `Te quedan ${left} intentos antes de un bloqueo temporal.` } : {}) }, 401);
+        if (!code.trim()) {
+          await refundAttempt(limites, context.ip, intento);
+          return json({ need2fa: true, error: "Ingresá el código de tu app autenticadora." }, 401);
         }
-        await saveTwoFa(stores, { ...twofa, lastStep: step }); // ese código ya no sirve otra vez
+        const global = await reserveAttempt(limites, GLOBAL_2FA);
+        if (global.locked) {
+          await refundAttempt(limites, context.ip, intento);
+          return json({ error: "Demasiados códigos incorrectos. Probá de nuevo más tarde.", retryAfter: global.retryAfter }, 429, { "retry-after": String(global.retryAfter) });
+        }
+        const step = verifyCode(twofa.secret, code, { now: now.getTime(), lastStep: twofa.lastStep ?? -1 });
+        if (step === null) return json({ need2fa: true, error: "Código incorrecto.", ...aviso() }, 401);
+        // Cada código sirve una sola vez, también si llegan dos ingresos a la vez con el mismo
+        if (!(await claimStep(stores, step))) return json({ need2fa: true, error: "Ese código ya se usó. Esperá a que la app muestre el siguiente." }, 401);
         await clearFails(limites, GLOBAL_2FA);
       }
       await clearFails(limites, context.ip);
@@ -113,17 +122,18 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       }
       if (route === "2fa-desactivar") {
         if (!guardado) return json({ error: "El segundo paso no está activado." }, 400);
-        const lock = await lockState(limites, context.ip);
-        const global = await lockState(limites, GLOBAL_2FA);
-        if (lock.locked || global.locked) return json({ error: "Demasiados intentos. Probá de nuevo más tarde." }, 429);
-        const step = verifyCode(guardado.secret, code, { now: now.getTime(), lastStep: guardado.lastStep ?? -1 });
-        if (step === null) {
-          await registerFail(limites, GLOBAL_2FA);
-          await registerFail(limites, context.ip);
-          return json({ error: "Código incorrecto." }, 400);
+        const porIp = await reserveAttempt(limites, context.ip);
+        if (porIp.locked) return json({ error: "Demasiados intentos. Probá de nuevo más tarde." }, 429);
+        const global = await reserveAttempt(limites, GLOBAL_2FA);
+        if (global.locked) {
+          await refundAttempt(limites, context.ip, porIp);
+          return json({ error: "Demasiados intentos. Probá de nuevo más tarde." }, 429);
         }
+        const step = verifyCode(guardado.secret, code, { now: now.getTime(), lastStep: guardado.lastStep ?? -1 });
+        if (step === null) return json({ error: "Código incorrecto." }, 400); // los dos intentos quedan contados
         await deleteTwoFa(stores);
         await clearFails(limites, GLOBAL_2FA);
+        await clearFails(limites, context.ip);
         return json({ ok: true }, 200, { "set-cookie": makeCookie(adminToken, sessionSecret, now.getTime(), "") });
       }
       return json({ error: "No encontrado." }, 404);
@@ -189,43 +199,46 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       if (!found) return json({ error: "Ese pedido ya no existe." }, 404);
       if (found.archived) return json({ error: "Ese pedido está cancelado." }, 400);
       const { key, rec } = found;
-      const save = async (r) => { await pedidos.setJSON(key, r); return json({ ok: true, pedido: { key, ...r } }); };
+      // Estas cuatro acciones releen el pedido y no pisan lo que haya entrado en el medio (por ejemplo, un pago de Mercado Pago)
+      const mutar = async (fn, despues) => {
+        const r = await updateOrder(stores, rec.code, fn);
+        if (r.error) return json({ error: r.error }, r.status);
+        if (despues) await despues(r.rec);
+        return json({ ok: true, pedido: { key: r.key, ...r.rec } });
+      };
 
       switch (b.action) {
         case "estado": {
           if (!ESTADOS_PANEL.includes(b.estado)) return json({ error: "Estado inválido." }, 400);
-          if ((b.estado === "entregado" || b.estado === "no_retiro") && rec.date > hoy) return json({ error: "Todavía no llegó el día de este pedido." }, 400);
-          rec.status = b.estado;
-          if (b.estado === "entregado" && b.cobrado === true) rec.pago = { ...rec.pago, pagado: rec.total, paidAt: rec.pago.paidAt || now.getTime() };
-          if (b.estado !== "pendiente") await removeHold(stores, rec.code); // ya no hay que liberarlo solo
-          return save(rec);
+          return mutar((r) => {
+            if ((b.estado === "entregado" || b.estado === "no_retiro") && r.date > hoy) return { error: "Todavía no llegó el día de este pedido.", status: 400 };
+            r.status = b.estado;
+            if (b.estado === "entregado" && b.cobrado === true) r.pago = { ...r.pago, pagado: r.total, paidAt: r.pago.paidAt || now.getTime() };
+          }, async (r) => { if (b.estado !== "pendiente") await removeHold(stores, r.code); }); // ya no hay que liberarlo solo
         }
         case "pago": {
           // Quien administra registra lo cobrado: la seña/adelanto, el total o nada
-          const p = rec.pago;
-          if (b.monto === "nada") rec.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
-          else if (b.monto === "adelanto") rec.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
-          else if (b.monto === "total") rec.pago = { ...p, pagado: rec.total, paid: true, paidAt: now.getTime(), review: null };
-          else return json({ error: "Monto inválido." }, 400);
-          if (rec.pago.paid) {
-            await removeHold(stores, rec.code);
-            if (rec.status === "pendiente") rec.status = "confirmado";
-          }
-          return save(rec);
+          if (!["nada", "adelanto", "total"].includes(b.monto)) return json({ error: "Monto inválido." }, 400);
+          return mutar((r) => {
+            const p = r.pago;
+            if (b.monto === "nada") r.pago = { ...p, pagado: 0, paid: p.adelanto === 0, paidAt: null, review: null };
+            else if (b.monto === "adelanto") r.pago = { ...p, pagado: Math.max(p.pagado || 0, p.adelanto), paid: true, paidAt: now.getTime(), review: null };
+            else r.pago = { ...p, pagado: r.total, paid: true, paidAt: now.getTime(), review: null };
+            if (r.pago.paid && r.status === "pendiente") r.status = "confirmado";
+          }, async (r) => { if (r.pago.paid) await removeHold(stores, r.code); });
         }
         case "avisado": {
           // Quien administra mandó (o desmarca) un mensaje por WhatsApp: se guarda para no repetirlo
           if (!["confirmado", "listo", "recordatorio", "pago", "encamino"].includes(b.tipo)) return json({ error: "Aviso inválido." }, 400);
-          rec.avisos = { ...rec.avisos, [b.tipo]: b.done === false ? null : now.getTime() };
-          return save(rec);
+          return mutar((r) => { r.avisos = { ...r.avisos, [b.tipo]: b.done === false ? null : now.getTime() }; });
         }
         case "nota": {
-          rec.notaInterna = String(b.nota ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, 500);
-          return save(rec);
+          const nota = String(b.nota ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, 500);
+          return mutar((r) => { r.notaInterna = nota; });
         }
         case "cancelar": {
-          await archiveOrder(stores, key, rec, "panel", now.getTime());
-          return json({ ok: true });
+          const c = await cancelOrder(stores, rec.code, "panel", now.getTime());
+          return c.error ? json({ error: c.error }, c.status) : json({ ok: true });
         }
         case "reprogramar": {
           if (rec.pago.metodo === "mercadopago" && rec.status === "pendiente" && !rec.pago.paid) {
@@ -236,8 +249,13 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
           const f = franjasQueAplican(cfg, date, rec.modo).find((x) => x.id === b.franja);
           if (!f) return json({ error: "Elegí una franja horaria de ese día." }, 400);
           if (date === rec.date && f.id === rec.franja.id) return json({ error: "Elegí una fecha o franja distinta a la actual." }, 400);
-          const r = await moveOrder(stores, cfg, products, key, rec, { date, franja: { id: f.id, desde: f.desde, hasta: f.hasta } }, { force: b.forzar === true });
-          if (r.error) return json({ error: r.error, puedeForzar: !!r.cupo }, 409);
+          // Las mismas comprobaciones se repiten sobre el pedido tal como está al momento de mover (otro clic o un pago pudo cambiarlo)
+          const check = (cur) => {
+            if (cur.pago.metodo === "mercadopago" && cur.status === "pendiente" && !cur.pago.paid) return { error: "Este pedido está esperando el pago. Esperá el pago o cancelalo.", status: 400 };
+            if (date === cur.date && f.id === cur.franja.id) return { error: "Elegí una fecha o franja distinta a la actual.", status: 400 };
+          };
+          const r = await rescheduleOrder(stores, cfg, products, rec.code, { date, franja: { id: f.id, desde: f.desde, hasta: f.hasta } }, { force: b.forzar === true, check });
+          if (r.error) return json({ error: r.error, puedeForzar: !!r.cupo }, r.status ?? 409);
           return json({ ok: true, pedido: { key: r.key, ...r.rec } });
         }
         default:
@@ -293,44 +311,56 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       if (bad) return bad;
       const { product, errors } = normalizeProduct(b, { strict: true });
       if (errors.length) return json({ error: errors[0], errors }, 400);
-      const i = products.findIndex((p) => p.id === b?.id);
-      if (i >= 0) {
-        if (products[i].foto && products[i].foto !== product.foto) await deleteFoto(stores, products[i].foto);
-        products[i] = product;
-      } else {
-        if (products.length >= 300) return json({ error: "Llegaste al máximo de 300 productos." }, 400);
-        product.orden = products.reduce((mx, p) => Math.max(mx, p.orden), 0) + 1;
-        products.push(product);
-      }
-      const list = await saveProducts(stores, products, now);
-      return json({ ok: true, producto: list.find((p) => p.id === product.id), productos: list });
+      let fotoVieja = "";
+      const r = await updateProducts(stores, (list) => {
+        fotoVieja = "";
+        const i = list.findIndex((p) => p.id === b?.id);
+        if (i >= 0) {
+          if (list[i].foto && list[i].foto !== product.foto) fotoVieja = list[i].foto;
+          list[i] = { ...product };
+        } else {
+          if (list.length >= 300) return { error: "Llegaste al máximo de 300 productos.", status: 400 };
+          list.push({ ...product, orden: list.reduce((mx, p) => Math.max(mx, p.orden), 0) + 1 });
+        }
+      }, now);
+      if (r.error) return json({ error: r.error }, r.status);
+      if (fotoVieja) await deleteFoto(stores, fotoVieja); // recién con el producto ya guardado
+      return json({ ok: true, producto: r.list.find((p) => p.id === product.id), productos: r.list });
     }
     if (route === "producto-borrar" && m === "POST") {
       const { body: b, error: bad } = await body(300);
       if (bad) return bad;
-      const p = products.find((x) => x.id === b?.id);
-      if (!p) return json({ error: "Ese producto ya no existe." }, 404);
-      await deleteFoto(stores, p.foto);
-      return json({ ok: true, productos: await saveProducts(stores, products.filter((x) => x.id !== p.id), now) });
+      let foto = "";
+      const r = await updateProducts(stores, (list) => {
+        const i = list.findIndex((x) => x.id === b?.id);
+        if (i < 0) return { error: "Ese producto ya no existe.", status: 404 };
+        foto = list[i].foto;
+        list.splice(i, 1);
+      }, now);
+      if (r.error) return json({ error: r.error }, r.status);
+      await deleteFoto(stores, foto);
+      return json({ ok: true, productos: r.list });
     }
     if (route === "producto-agotado" && m === "POST") {
       // "Agotado hoy" (o cualquier día): se deja de ofrecer ese día sin tocar el resto
       const { body: b, error: bad } = await body(300);
       if (bad) return bad;
-      const p = products.find((x) => x.id === b?.id);
-      if (!p) return json({ error: "Ese producto ya no existe." }, 404);
-      const date = String(b.date || "");
-      if (!isDateKey(date) || date < hoy) return json({ error: "Fecha inválida." }, 400);
-      p.agotado = b.agotado === false ? p.agotado.filter((d) => d !== date) : [...new Set([...p.agotado, date])];
-      return json({ ok: true, productos: await saveProducts(stores, products, now) });
+      const date = String(b?.date || "");
+      const r = await updateProducts(stores, (list) => {
+        const p = list.find((x) => x.id === b?.id);
+        if (!p) return { error: "Ese producto ya no existe.", status: 404 };
+        if (!isDateKey(date) || date < hoy) return { error: "Fecha inválida.", status: 400 };
+        p.agotado = b.agotado === false ? p.agotado.filter((d) => d !== date) : [...new Set([...p.agotado, date])];
+      }, now);
+      return r.error ? json({ error: r.error }, r.status) : json({ ok: true, productos: r.list });
     }
     if (route === "productos-orden" && m === "POST") {
       const { body: b, error: bad } = await body(8000);
       if (bad) return bad;
       const ids = Array.isArray(b?.ids) ? b.ids.map(String).filter((x) => ID_RE.test(x)) : [];
       const pos = new Map(ids.map((id, i) => [id, i + 1]));
-      for (const p of products) p.orden = pos.get(p.id) ?? ids.length + 1 + p.orden;
-      return json({ ok: true, productos: await saveProducts(stores, products, now) });
+      const r = await updateProducts(stores, (list) => { for (const p of list) p.orden = pos.get(p.id) ?? ids.length + 1 + p.orden; }, now);
+      return r.error ? json({ error: r.error }, r.status) : json({ ok: true, productos: r.list });
     }
 
     // ---------- Clientes ----------
@@ -341,7 +371,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       const key = String(b?.key || "");
       if (!/^\+?\d{6,20}$/.test(key)) return json({ error: "Cliente inválido." }, 400);
       const note = String(b?.notes ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 500);
-      await saveClientNote(stores, key, note);
+      if (!(await saveClientNote(stores, key, note))) return json({ error: "Hay mucha actividad en este momento. Probá de nuevo en unos segundos." }, 409);
       return json({ ok: true });
     }
 
@@ -371,7 +401,7 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       await deleteConnection(stores);
       return json({ ok: true });
     }
-    if (route === "config" && m === "GET") return json({ config: cfg, mp: mpInfo, mail: mailInfo, hoy });
+    if (route === "config" && m === "GET") return json({ config: cfg, mp: mpInfo, mail: mailInfo, hoy, version: await configVersion(stores) });
     if (route === "config" && m === "PUT") {
       const { body: b, error: bad } = await body(20000);
       if (bad) return bad;
@@ -380,8 +410,11 @@ export function createAdminHandler(stores, { adminToken = "", sessionSecret = ""
       if (config.pago.mp.enabled && !mp?.configured) {
         return json({ error: "Mercado Pago todavía no está conectado: conectá tu cuenta desde Ajustes." }, 400);
       }
-      await saveConfig(stores, config);
-      return json({ ok: true, config, mp: mpInfo, mail: mailInfo });
+      // La pantalla manda la "versión" que tenía al abrir los Ajustes: si alguien guardó otra cosa en el medio, no se pisa en silencio
+      const version = req.headers.get("x-version");
+      const r = await saveConfig(stores, config, version ? { version } : {});
+      if (!r.ok) return json({ error: "Los Ajustes cambiaron desde que abriste esta pantalla (los guardó otra persona o desde otra pestaña). Recargá la página y volvé a hacer tu cambio." }, 409);
+      return json({ ok: true, config, mp: mpInfo, mail: mailInfo, version: r.version });
     }
     if (route === "recordatorio-prueba" && m === "POST") {
       if (!mailer?.configured) return json({ error: MAIL_ERRORS.sin_clave }, 400);

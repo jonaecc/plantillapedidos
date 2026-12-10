@@ -68,20 +68,54 @@ export async function loadConnection(stores, secret) {
 }
 export const deleteConnection = (stores) => stores.config.delete(CONN_KEY);
 
+// Lo mismo, pero con la "versión" (etag) de lo guardado: permite guardar solo si nadie cambió la conexión en el medio.
+async function loadConnectionV(stores, secret) {
+  const cur = await stores.config.getWithMetadata(CONN_KEY, { type: "json" });
+  if (!cur?.data?.iv || !cur?.data?.data) return { conn: null, etag: null };
+  try {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(cur.data.iv) }, await key(secret), unb64(cur.data.data));
+    return { conn: JSON.parse(new TextDecoder().decode(plain)), etag: cur.etag };
+  } catch {
+    return { conn: null, etag: null };
+  }
+}
+// Devuelve el etag nuevo, o null si la conexión ya había cambiado.
+async function saveConnectionIf(stores, secret, conn, etag) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await key(secret), new TextEncoder().encode(JSON.stringify(conn)));
+  const res = await stores.config.setJSON(CONN_KEY, { v: 1, iv: b64(iv), data: b64(new Uint8Array(data)) }, { onlyIfMatch: etag });
+  return res?.modified === false ? null : (res?.etag ?? "");
+}
+
 // ---------- Qué cuenta de Mercado Pago usar en este cobro ----------
 // Primero la cuenta conectada por OAuth; si no hay, el MP_ACCESS_TOKEN cargado en Netlify (cuenta propia).
 export async function resolveMp({ stores, oauth, secret = "", envToken = "", fetchImpl = globalThis.fetch, now = Date.now() }) {
   let needsReconnect = false;
   if (oauth?.configured) {
-    let conn = await loadConnection(stores, secret);
+    let { conn, etag } = await loadConnectionV(stores, secret);
     if (conn && conn.expiresAt - now < REFRESH_BEFORE_MS && conn.refreshToken && now - (conn.lastTry || 0) > RETRY_REFRESH_MS) {
-      try {
-        const r = await oauth.refresh(conn.refreshToken);
-        conn = { ...conn, ...r, refreshToken: r.refreshToken || conn.refreshToken, userId: r.userId || conn.userId, lastTry: 0 };
-      } catch {
-        conn = { ...conn, lastTry: now };
+      // Dos cobros a la vez no pueden renovar los dos (Mercado Pago entrega un refresh token nuevo en cada renovación y hay que
+      // guardar el último): primero se "reserva" la renovación anotando el intento; solo quien lo logra renueva.
+      // Si la renovación falla, ya queda anotado el intento y no se insiste hasta pasados 10 minutos.
+      const reservada = { ...conn, lastTry: now };
+      const etag2 = await saveConnectionIf(stores, secret, reservada, etag);
+      if (etag2 !== null) {
+        conn = reservada;
+        try {
+          const r = await oauth.refresh(conn.refreshToken);
+          const nueva = { ...conn, ...r, refreshToken: r.refreshToken || conn.refreshToken, userId: r.userId || conn.userId, lastTry: 0 };
+          // Se guarda solo si nadie cambió la conexión mientras tanto (por ejemplo, se desconectó o se volvió a conectar la cuenta)
+          if ((await saveConnectionIf(stores, secret, nueva, etag2)) !== null) conn = nueva;
+        } catch { /* queda anotado el intento: se reintenta más tarde */ }
+      } else {
+        conn = (await loadConnection(stores, secret)) ?? conn; // otro cobro ya la está renovando: se sigue con lo guardado
+        // Si el token ya venció, se espera un momento a que termine de renovar quien la reservó
+        for (let i = 0; i < 5 && conn && conn.expiresAt <= now; i++) {
+          await new Promise((ok) => setTimeout(ok, 400));
+          conn = (await loadConnection(stores, secret)) ?? conn;
+          if (conn.expiresAt > now) break;
+        }
       }
-      await saveConnection(stores, secret, conn);
     }
     if (conn) {
       if (conn.expiresAt > now) {

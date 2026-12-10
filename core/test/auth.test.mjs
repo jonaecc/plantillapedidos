@@ -4,12 +4,30 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { APP_ID } from "../../app.mjs";
-import { checkPassword, clearFails, hasSession, lockState, makeCookie, MAX_FAILS, panelEnabled, registerFail } from "../auth.mjs";
+import {
+  checkPassword, claimStep, clearFails, hasSession, loadTwoFa, lockState, makeCookie, MAX_FAILS, panelEnabled, refundAttempt, registerFail,
+  reserveAttempt, saveTwoFa,
+} from "../auth.mjs";
 
 const TOKEN = "clave-del-panel-de-prueba-123";
 const reqCon = (cookie) => new Request("http://x/api/admin/config", { headers: cookie ? { cookie } : {} });
 const valor = (setCookie) => setCookie.split(";")[0];
-const memoria = () => { const m = new Map(); return { get: async (k) => m.get(k) ?? null, setJSON: async (k, v) => void m.set(k, v), delete: async (k) => void m.delete(k) }; };
+// Almacén en memoria con la misma interfaz que Netlify Blobs, incluidas las escrituras condicionales (etag)
+const memoria = () => {
+  const m = new Map(); // clave → { v, e }
+  let n = 0;
+  return {
+    get: async (k) => (m.has(k) ? structuredClone(m.get(k).v) : null),
+    getWithMetadata: async (k) => (m.has(k) ? { data: structuredClone(m.get(k).v), etag: m.get(k).e } : null),
+    setJSON: async (k, v, o = {}) => {
+      if (o.onlyIfNew && m.has(k)) return { modified: false };
+      if (o.onlyIfMatch && m.get(k)?.e !== o.onlyIfMatch) return { modified: false };
+      m.set(k, { v: structuredClone(v), e: `"e${++n}"` });
+      return { modified: true };
+    },
+    delete: async (k) => void m.delete(k),
+  };
+};
 
 test("el panel queda cerrado sin clave o con una clave corta", () => {
   assert.equal(panelEnabled(""), false);
@@ -48,6 +66,44 @@ test("activar o desactivar el segundo paso (epoch) invalida las sesiones anterio
   assert.equal(hasSession(reqCon(sin), TOKEN, "", now, "77"), false);
   assert.equal(hasSession(reqCon(con), TOKEN, "", now, "77"), true);
   assert.equal(hasSession(reqCon(con), TOKEN, "", now, ""), false);
+});
+
+test("intentos fallidos que llegan a la vez se cuentan todos (no se puede esquivar el bloqueo con una ráfaga)", async () => {
+  const limites = memoria(), now = 1_000_000;
+  await Promise.all(Array.from({ length: 50 }, () => registerFail(limites, "2.2.2.2", now)));
+  const s = await lockState(limites, "2.2.2.2", now);
+  assert.equal(s.fails, 50);
+  assert.equal(s.locked, true);
+});
+
+test("reservar intentos a la vez: solo se dejan evaluar los permitidos y el resto queda bloqueado", async () => {
+  const limites = memoria(), now = 1_000_000;
+  const rs = await Promise.all(Array.from({ length: 50 }, () => reserveAttempt(limites, "3.3.3.3", now)));
+  assert.equal(rs.filter((r) => !r.locked).length, MAX_FAILS);
+  assert.equal(rs.filter((r) => r.locked).length, 50 - MAX_FAILS);
+  assert.equal((await lockState(limites, "3.3.3.3", now)).fails, MAX_FAILS, "los bloqueados no suman");
+});
+
+test("devolver un intento: vuelve al estado anterior, incluso si ese intento era el que bloqueaba", async () => {
+  const limites = memoria(), now = 1_000_000;
+  for (let i = 0; i < MAX_FAILS - 1; i++) await registerFail(limites, "5.5.5.5", now);
+  const r = await reserveAttempt(limites, "5.5.5.5", now); // el intento que activa el bloqueo
+  assert.equal((await lockState(limites, "5.5.5.5", now)).locked, true);
+  await refundAttempt(limites, "5.5.5.5", r);
+  const s = await lockState(limites, "5.5.5.5", now);
+  assert.equal(s.fails, MAX_FAILS - 1);
+  assert.equal(s.locked, false);
+});
+
+test("un código del segundo paso se puede usar una sola vez, aunque lleguen dos a la vez", async () => {
+  const stores = { config: memoria() };
+  await saveTwoFa(stores, { secret: "ABCDEFGHIJKLMNOP", lastStep: 10, since: 1 });
+  const rs = await Promise.all([claimStep(stores, 11), claimStep(stores, 11), claimStep(stores, 11)]);
+  assert.equal(rs.filter(Boolean).length, 1);
+  assert.equal((await loadTwoFa(stores)).lastStep, 11);
+  assert.equal(await claimStep(stores, 11), false);
+  assert.equal(await claimStep(stores, 10), false);
+  assert.equal(await claimStep(stores, 12), true);
 });
 
 test("bloqueo por intentos: bloquea cada MAX_FAILS fallos, cada tanda dura el doble y entrar bien lo limpia", async () => {
