@@ -1,6 +1,6 @@
 // Capa de datos: configuración, productos, pedidos (activos y archivados), cupos por día y clientes.
 // stores = makeStores(getStore) (Netlify Blobs, o un reemplazo igual en los tests).
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   DEFAULT_CONFIG, DEFAULT_PRODUCTS, addDays, applyToLedger, capacityError, emptyLedger, normalizeConfig,
   normalizeProducts, todayAR, waDigits,
@@ -224,3 +224,25 @@ export async function giveSlot(limites, key) {
     await pausa(i);
   }
 }
+
+// ---------- Reintentos de un mismo pedido ----------
+// La tienda manda una clave por cada intento de compra. Si el mismo pedido llega otra vez (se cortó internet, doble toque),
+// se devuelve el que ya se creó en lugar de crear otro. La clave se guarda junto con lo pedido: si algo cambia, es otro pedido.
+export const INTENTO_RE = /^[a-f0-9]{32}$/;
+export const INTENTO_VENCE_MS = 60000; // un intento sin pedido después de este tiempo quedó cortado: se puede volver a tomar
+export const claveIntento = (body) =>
+  INTENTO_RE.test(String(body?.intento ?? "")) ? "intento_" + createHash("sha256").update(JSON.stringify(body)).digest("hex") : null;
+
+// Toma el intento de forma atómica. Devuelve { tomado: true }, { code } (ya hay un pedido) o { enCurso: true }.
+export async function tomarIntento(limites, clave, now = Date.now()) {
+  const nuevo = await limites.setJSON(clave, { at: now }, { onlyIfNew: true });
+  if (nuevo.modified) return { tomado: true };
+  const cur = await limites.getWithMetadata(clave, { type: "json" });
+  if (!cur) return { enCurso: true };
+  if (cur.data?.code) return { code: cur.data.code };
+  if (now - cur.data?.at < INTENTO_VENCE_MS) return { enCurso: true };
+  const res = await limites.setJSON(clave, { at: now }, { onlyIfMatch: cur.etag });
+  return res.modified ? { tomado: true } : { enCurso: true };
+}
+export const anotarIntento = (limites, clave, code, now = Date.now()) => limites.setJSON(clave, { at: now, code });
+export const soltarIntento = (limites, clave) => limites.delete(clave);

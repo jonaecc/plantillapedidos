@@ -4,7 +4,9 @@ import {
   MSG_DIRECCION, direccionCompleta, distanciaKm, enviaPorBarrio, envioPorKm, isDateKey, metodosActivos, modosActivos, orderDays, remaining, saldoDe, text, todayAR, validateOrder,
 } from "../../public/shared/rules.mjs";
 import { json, readJson } from "../../core/http.mjs";
-import { findOrder, giveSlot, loadConfig, loadProducts, readLedger, takeSlot, tokenOk } from "./data.mjs";
+import {
+  anotarIntento, claveIntento, findOrder, giveSlot, loadConfig, loadProducts, readLedger, soltarIntento, takeSlot, tokenOk, tomarIntento,
+} from "./data.mjs";
 import { buscarDireccionGuardada, coordValida, direccionDeCoordenadas, redondear } from "./geo.mjs";
 import { GRACE_MINUTES, buildPreference, makeRef, parseRef } from "./mp.mjs";
 import { applyPayment, createOrder, discardOrder, releaseExpired, startPayment } from "./pedido.mjs";
@@ -116,6 +118,80 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
     return !(await takeSlot(limites, key, MAX_GEO_PER_IP_PER_DAY));
   };
 
+  // Crea el pedido a partir de lo que mandó la tienda. Devuelve la respuesta y, si salió bien, el código del pedido.
+  const crearPedido = async (body, url, context, now) => {
+    const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
+    let km = null, porGps = false;
+    // Por barrio no hay nada que medir: el precio sale de la lista de barrios (lo resuelve validateOrder)
+    if (body?.modo === "envio" && cfg.envio.enabled && !enviaPorBarrio(cfg.envio)) {
+      const direccion = text(body.direccion, 120);
+      // Sin calle y número no se gasta una consulta al mapa: el pedido no puede confirmarse igual
+      if (!direccionCompleta(direccion)) return { res: json({ error: MSG_DIRECCION }, 400) };
+      if (body.gps != null) {
+        // El cliente midió con su ubicación: se revisa el rango y se mide desde el local
+        const gps = leerGps(body.gps);
+        if (!gps) return { res: json({ error: "No pudimos leer tu ubicación. Volvé a calcular el envío." }, 400) };
+        const r = await medirGps(cfg, gps);
+        if (r.error) return { res: json({ error: r.error }, r.status) };
+        km = r.km;
+        porGps = true;
+      } else {
+        if (await topeMapa(context.ip, now)) return { res: json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429) };
+        const r = await medirEnvio(cfg, direccion);
+        if (r.error) return { res: json({ error: r.error }, r.status) };
+        km = r.km;
+      }
+    }
+    const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km, porGps });
+    if (error) return { res: json({ error }, 400) };
+
+    // Tope diario por dispositivo/red (no se guarda la IP, solo un hash). Se toma el lugar ya, para que una ráfaga a la vez no
+    // lo pase; si el pedido no llega a crearse, se devuelve.
+    let limKey = null;
+    if (context.ip) {
+      limKey = "pedido_" + todayAR(now) + "_" + createHash("sha256").update(String(context.ip)).digest("hex").slice(0, 32);
+      if (!(await takeSlot(limites, limKey, MAX_PER_IP_PER_DAY))) return { res: json({ error: "Ya hiciste varios pedidos hoy desde este dispositivo. Escribinos por WhatsApp." }, 429) };
+    }
+
+    await releaseExpired(stores);
+    const created = await createOrder(stores, cfg, products, value, { source: "web", now: now.getTime() });
+    if (created.error) {
+      if (limKey) await giveSlot(limites, limKey);
+      return { res: json({ error: created.error }, created.cupo ? 409 : 500) };
+    }
+    const { key, rec } = created;
+
+    let pay = null;
+    if (rec.pago.metodo === "mercadopago" && rec.pago.adelanto > 0) {
+      try {
+        const origin = (siteUrl || url.origin).replace(/\/$/, "");
+        const holdUntil = now.getTime() + cfg.pago.holdMinutes * 60000;
+        rec.pago.holdUntil = holdUntil; // buildPreference lo necesita para armar el vencimiento
+        const pref = await mp.createPreference(buildPreference({ cfg, rec, origin, now: now.getTime() }));
+        await startPayment(stores, key, rec, { holdUntil, prefId: pref.id, payUrl: pref.url });
+        pay = { url: pref.url, amount: rec.pago.adelanto, minutes: cfg.pago.holdMinutes };
+      } catch {
+        await discardOrder(stores, key, rec); // si no se pudo armar el cobro, el cupo se libera enseguida
+        if (limKey) await giveSlot(limites, limKey);
+        return { res: json({ error: "No pudimos iniciar el pago. Probá de nuevo en un momento o elegí otra forma de pago." }, 502) };
+      }
+    }
+    return { res: json({ ok: true, ref: makeRef(rec), pay, pedido: publicOrder({ rec, archived: false }, cfg) }, 201), code: rec.code };
+  };
+
+  // La respuesta a un reintento: el mismo pedido que ya se había creado (con su link de pago si todavía falta pagar).
+  // Devuelve null si ese pedido ya no está activo (venció o se canceló): ahí se puede crear uno nuevo.
+  const repetirPedido = async (code, now) => {
+    await releaseExpired(stores);
+    const found = await findOrder(stores, code);
+    if (!found || found.archived) return null;
+    const cfg = await loadConfig(stores);
+    const p = found.rec.pago;
+    const falta = p.metodo === "mercadopago" && !p.paid && p.payUrl;
+    const pay = falta ? { url: p.payUrl, amount: p.adelanto, minutes: cfg.pago.holdMinutes } : null;
+    return json({ ok: true, ref: makeRef(found.rec), pay, pedido: publicOrder(found, cfg) }, 201);
+  };
+
   return async (req, context = {}) => {
     const url = new URL(req.url);
     const now = new Date();
@@ -182,63 +258,28 @@ export function createHandler(stores, { mp = null, siteUrl = "", geo = null, rev
     if (req.method === "POST") {
       const { body, error: bad } = await readJson(req, 16000);
       if (bad) return bad;
-      const [cfg, products] = await Promise.all([loadConfig(stores), loadProducts(stores)]);
-      let km = null, porGps = false;
-      // Por barrio no hay nada que medir: el precio sale de la lista de barrios (lo resuelve validateOrder)
-      if (body?.modo === "envio" && cfg.envio.enabled && !enviaPorBarrio(cfg.envio)) {
-        const direccion = text(body.direccion, 120);
-        // Sin calle y número no se gasta una consulta al mapa: el pedido no puede confirmarse igual
-        if (!direccionCompleta(direccion)) return json({ error: MSG_DIRECCION }, 400);
-        if (body.gps != null) {
-          // El cliente midió con su ubicación: se revisa el rango y se mide desde el local
-          const gps = leerGps(body.gps);
-          if (!gps) return json({ error: "No pudimos leer tu ubicación. Volvé a calcular el envío." }, 400);
-          const r = await medirGps(cfg, gps);
-          if (r.error) return json({ error: r.error }, r.status);
-          km = r.km;
-          porGps = true;
-        } else {
-          if (await topeMapa(context.ip, now)) return json({ error: "Hiciste muchas consultas hoy. Escribinos por WhatsApp." }, 429);
-          const r = await medirEnvio(cfg, direccion);
-          if (r.error) return json({ error: r.error }, r.status);
-          km = r.km;
-        }
-      }
-      const { error, value } = validateOrder(body, cfg, products, { now, mpReady: !!mp?.configured, km, porGps });
-      if (error) return json({ error }, 400);
 
-      // Tope diario por dispositivo/red (no se guarda la IP, solo un hash). Se toma el lugar ya, para que una ráfaga a la vez no
-      // lo pase; si el pedido no llega a crearse, se devuelve.
-      let limKey = null;
-      if (context.ip) {
-        limKey = "pedido_" + todayAR(now) + "_" + createHash("sha256").update(String(context.ip)).digest("hex").slice(0, 32);
-        if (!(await takeSlot(limites, limKey, MAX_PER_IP_PER_DAY))) return json({ error: "Ya hiciste varios pedidos hoy desde este dispositivo. Escribinos por WhatsApp." }, 429);
-      }
+      const clave = claveIntento(body);
+      if (!clave) return (await crearPedido(body, url, context, now)).res;
 
-      await releaseExpired(stores);
-      const created = await createOrder(stores, cfg, products, value, { source: "web", now: now.getTime() });
-      if (created.error) {
-        if (limKey) await giveSlot(limites, limKey);
-        return json({ error: created.error }, created.cupo ? 409 : 500);
+      let intento = await tomarIntento(limites, clave, now.getTime());
+      if (intento.code) {
+        const repetido = await repetirPedido(intento.code, now);
+        if (repetido) return repetido;
+        await soltarIntento(limites, clave);
+        intento = await tomarIntento(limites, clave, now.getTime());
       }
-      const { key, rec } = created;
+      if (!intento.tomado) return json({ error: "Tu pedido se está procesando. Esperá unos segundos y volvé a tocar el botón." }, 503);
 
-      let pay = null;
-      if (rec.pago.metodo === "mercadopago" && rec.pago.adelanto > 0) {
-        try {
-          const origin = (siteUrl || url.origin).replace(/\/$/, "");
-          const holdUntil = now.getTime() + cfg.pago.holdMinutes * 60000;
-          rec.pago.holdUntil = holdUntil; // buildPreference lo necesita para armar el vencimiento
-          const pref = await mp.createPreference(buildPreference({ cfg, rec, origin, now: now.getTime() }));
-          await startPayment(stores, key, rec, { holdUntil, prefId: pref.id, payUrl: pref.url });
-          pay = { url: pref.url, amount: rec.pago.adelanto, minutes: cfg.pago.holdMinutes };
-        } catch {
-          await discardOrder(stores, key, rec); // si no se pudo armar el cobro, el cupo se libera enseguida
-          if (limKey) await giveSlot(limites, limKey);
-          return json({ error: "No pudimos iniciar el pago. Probá de nuevo en un momento o elegí otra forma de pago." }, 502);
-        }
+      let r;
+      try {
+        r = await crearPedido(body, url, context, now);
+      } finally {
+        // Solo queda anotado si el pedido se creó; si algo falló, el cliente puede volver a probar
+        if (r?.code) await anotarIntento(limites, clave, r.code, now.getTime());
+        else await soltarIntento(limites, clave);
       }
-      return json({ ok: true, ref: makeRef(rec), pay, pedido: publicOrder({ rec, archived: false }, cfg) }, 201);
+      return r.res;
     }
 
     return json({ error: "Método no permitido." }, 405);
