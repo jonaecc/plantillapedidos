@@ -73,6 +73,26 @@ Hacé un pedido de prueba de punta a punta (desde el celular) antes de pasarle e
 1. En GitHub entrá a la carpeta `public`, tocá *Add file → Upload files* y subí tu logo (por ejemplo `mi-logo.png`, cuadrado, de unos 512 px).
 2. En `negocio.mjs` cambiá `logo: "logo.svg"` por `logo: "mi-logo.png"`.
 
+
+
+
+
+
+
+
+
+## Quiero cambiar el diseño o agregar una función
+
+Casi todo lo visual y de funcionamiento se puede cambiar, pero conviene hacerlo con orden para no romper lo que ya anda:
+
+1. **Pedile los cambios a Claude conectado a tu repositorio** (o a otra IA), **de a uno por vez**, en palabras simples. Ejemplos: *"hacé los botones más redondeados"*, *"agregá un campo de aclaraciones al formulario"*.
+2. **Mandale a leer `docs/MAPA-DEL-PROYECTO.md`**: es el mapa del proyecto. Dice qué archivo toca cada tipo de cambio y cuáles son las zonas delicadas. Claude lo lee solo, pero si usás otra IA, adjuntáselo.
+3. **Si el cambio es grande** (una función nueva, algo que toque cobros, estados o lugares, o reorganizar archivos), pedile primero que use la skill **`codebase-design`** (plugin *mattpocock-skills*), la misma que usamos para la revisión de arquitectura de estas plantillas. Frase para pedirlo: *"Antes de programar, usá la skill codebase-design para decirme dónde conviene poner esto sin romper nada y qué riesgos ves."*
+4. **Mirá siempre la vista previa de Netlify** antes de aprobar. Los cambios llegan como *pull request*: no se publican hasta que vos los apruebes.
+5. Si algo sale mal, no pasa nada: volvés a la versión anterior desde GitHub (*Revert*) y probás de nuevo.
+
+> Las pruebas automáticas (`npm test`) corren solas y avisan si un cambio rompe algo. El mapa también se controla solo: si cambian las funciones, las pruebas avisan que hay que actualizarlo.
+
 ## Si algo no funciona
 | Pasa esto | Hacé esto |
 |---|---|
