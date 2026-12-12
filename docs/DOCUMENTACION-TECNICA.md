@@ -1,5 +1,7 @@
 # Documentación técnica · Tienda de pedidos con fecha de retiro
 
+> Para cambiar el diseño o agregar funciones sin romper nada, empezá por [`MAPA-DEL-PROYECTO.md`](MAPA-DEL-PROYECTO.md).
+
 Página pública donde el cliente arma su pedido, elige **retiro o envío**, **día** y **franja horaria**, y paga con Mercado Pago, transferencia o al retirar. Incluye un panel privado para el negocio: pedidos por día, producción, productos con fotos, clientes, cobros y avisos por WhatsApp. Todo se guarda en el servidor (Netlify Blobs) y los cupos se descuentan de forma atómica, así que **nunca se vende más de lo que se puede preparar**.
 
 ## Estructura
