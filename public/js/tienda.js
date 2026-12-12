@@ -12,6 +12,18 @@ const app = $("app");
 const API = "/api/pedidos";
 const CART_KEY = "pedido_carrito_v1";
 const LAST_KEY = "pedido_ultimos_v1";
+const INTENTO_KEY = "pedido_intento_v1";
+
+// Una clave por intento de compra: si se reintenta el mismo pedido (se cortó internet), el servidor no lo duplica
+let intento = local.get(INTENTO_KEY);
+const claveDeIntento = (huella) => {
+  if (intento?.huella !== huella) {
+    intento = { huella, id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("") };
+    local.set(INTENTO_KEY, intento);
+  }
+  return intento.id;
+};
+const olvidarIntento = () => { intento = null; local.del(INTENTO_KEY); };
 
 const IC = {
   bolsa: "M5 8h14l-1 12H6L5 8zM9 8V6a3 3 0 016 0v2",
@@ -531,15 +543,16 @@ function mostrarCheckout() {
     go.textContent = "Enviando…";
     try {
       local.set("pedido_datos_v1", { name: form.name, phone: form.phone, direccion: form.direccion, piso: form.piso });
+      const datos = {
+        modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, piso: st.modo === "envio" ? form.piso : undefined, barrio: st.modo === "envio" && porBarrio ? st.barrio : undefined, gps: st.modo === "envio" && !porBarrio && st.calc?.gps ? st.calc.gps : undefined,
+        name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
+        website: document.getElementById("website")?.value || "",
+        items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),
+      };
       const r = await fetch(API, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          modo: st.modo, date: st.date, franja: st.franja, direccion: form.direccion, piso: st.modo === "envio" ? form.piso : undefined, barrio: st.modo === "envio" && porBarrio ? st.barrio : undefined, gps: st.modo === "envio" && !porBarrio && st.calc?.gps ? st.calc.gps : undefined,
-          name: form.name, phone: form.phone, nota: form.nota, metodo: form.metodo, acepta: form.acepta,
-          website: document.getElementById("website")?.value || "",
-          items: st.cart.map(({ pid, qty, opts, mensaje }) => ({ pid, qty, opts, mensaje })),
-        }),
+        body: JSON.stringify({ ...datos, intento: claveDeIntento(JSON.stringify(datos)) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -547,6 +560,7 @@ function mostrarCheckout() {
         if (r.status === 409) { await cargarDia(); pintar(); }
         return;
       }
+      olvidarIntento();
       const ultimos = local.get(LAST_KEY, []).filter((x) => x.ref !== j.ref);
       local.set(LAST_KEY, [{ ref: j.ref, code: j.pedido.code, date: j.pedido.date }, ...ultimos].slice(0, 5));
       st.cart = [];
